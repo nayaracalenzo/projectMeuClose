@@ -1,4 +1,5 @@
 const receivableBalance = require("../utils/receivableBalance");
+const { settleReceipt, sumAdditionalAmounts } = require("../utils/receiptSettlement");
 const { notFoundError, validationError } = require("../errors/AppError");
 const { sequelize } = require("../models");
 const repository = require("../repositories/salesRepository");
@@ -944,6 +945,9 @@ async function normalizeBudgetPaymentDraft(body = {}) {
 
 function normalizeDebtExemption(body = {}) {
   const doesNotGenerateDebt = Boolean(body.doesNotGenerateDebt);
+  if (doesNotGenerateDebt && body.cashSettlement != null) {
+    throw createSalesValidationError("Uma venda sem dívida não pode registrar valor entregue.");
+  }
   const internalReason = doesNotGenerateDebt
     ? normalizeOptionalText(body.internalReason)
     : null;
@@ -1316,6 +1320,7 @@ function mapPaymentReceipt(receipt) {
     receivableInstallmentId: receipt.receivableInstallmentId || null,
     receiptType: receipt.receiptType,
     amount: Number(receipt.amount || 0),
+    paymentBreakdown: receipt.paymentBreakdown || null,
     paidAt: receipt.paidAt,
     referenceCode: receipt.referenceCode || null,
     accountLabel: accountLabel || null,
@@ -1492,6 +1497,7 @@ function mapSaleDetails(sale) {
     updatedAt: sale.updatedAt,
     items,
     receipts,
+    additionalAmount: sumAdditionalAmounts(receipts),
     measurementsCount,
     measurements,
     paymentDraft: budgetPaymentDraft,
@@ -1625,6 +1631,9 @@ async function createSale(body = {}) {
       body.paymentTypeId === "");
 
   if (shouldCreateQuote) {
+    if (body.cashSettlement != null) {
+      throw createSalesValidationError("Selecione o pagamento em dinheiro para registrar o valor entregue.");
+    }
     return createQuote(body);
   }
 
@@ -1733,6 +1742,13 @@ async function normalizeFinalizationPayload(body = {}, { customerId, finalAmount
   let financialMovement = null;
   let receiptFinancialAccount = null;
   let entryFinancialAccount = null;
+  const cashSettlement = body.cashSettlement;
+  if (cashSettlement != null && (
+    typeof cashSettlement !== "object" || Array.isArray(cashSettlement) ||
+    !isImmediateCashPaymentType(mainPaymentType)
+  )) {
+    throw createSalesValidationError("O valor entregue só pode ser registrado na venda à vista em dinheiro.");
+  }
 
   if (entryAmount !== null && entryAmount > 0) {
     entryPaymentType = await getRequiredPaymentType(
@@ -1777,7 +1793,7 @@ async function normalizeFinalizationPayload(body = {}, { customerId, finalAmount
   if (
     !entryReceipt &&
     mainPaymentType.financialFlow === "IMMEDIATE_CASH" &&
-    finalAmount > customerCreditApplication.amount
+    (finalAmount > customerCreditApplication.amount || cashSettlement != null)
   ) {
     const paymentReferenceCode = body.paymentReferenceCode
       ? String(body.paymentReferenceCode).trim()
@@ -1787,10 +1803,24 @@ async function normalizeFinalizationPayload(body = {}, { customerId, finalAmount
       throw createSalesValidationError("Numero do cheque é obrigatório.");
     }
 
+    const baseAmount = roundCurrency(finalAmount - customerCreditApplication.amount);
+    const settled = cashSettlement == null ? null : settleReceipt({
+      amount: cashSettlement.amount,
+      principal: baseAmount,
+      due: baseAmount,
+      expectedAmountDue: cashSettlement.expectedAmountDue,
+      excessDisposition: cashSettlement.excessDisposition,
+      additionalReason: cashSettlement.additionalReason,
+      allowZeroDue: true,
+    });
+    if (settled && settled.amount < baseAmount) {
+      throw createSalesValidationError("O valor entregue deve cobrir o saldo da venda.");
+    }
     entryReceipt = {
       paymentTypeId: mainPaymentType.id,
       receiptType: "SALE_FULL",
-      amount: roundCurrency(finalAmount - customerCreditApplication.amount),
+      amount: settled?.amount ?? baseAmount,
+      paymentBreakdown: settled?.breakdown,
       paidAt: new Date(),
       referenceCode: paymentReferenceCode,
     };
@@ -1810,8 +1840,12 @@ async function normalizeFinalizationPayload(body = {}, { customerId, finalAmount
     });
   }
 
+  if (cashSettlement != null && !entryReceipt?.paymentBreakdown) {
+    throw createSalesValidationError("O valor entregue exige saldo a pagar em dinheiro.");
+  }
+  const additionalAmount = entryReceipt?.paymentBreakdown?.additionalAmount || 0;
   const remainingAmount = roundCurrency(
-    finalAmount - customerCreditApplication.amount - (entryReceipt?.amount || 0),
+    finalAmount + additionalAmount - customerCreditApplication.amount - (entryReceipt?.amount || 0),
   );
   const receivable = buildReceivablePayload({
     customerId,
@@ -1840,6 +1874,7 @@ async function normalizeFinalizationPayload(body = {}, { customerId, finalAmount
     financialMovement: financialMovement ? [financialMovement] : [],
     receivable,
     remainingAmount,
+    additionalAmount,
   };
 }
 
@@ -2172,9 +2207,15 @@ async function finalizeSale(id, body = {}) {
       discountType: quoteDetails.discountType,
       discountValue: quoteDetails.discountValue,
     };
+    const additionalAmount = finalization.additionalAmount || 0;
+    const adjustedTotals = additionalAmount > 0 ? {
+      totalAmount: roundCurrency(Number(quoteDetails?.totalAmount ?? sale.totalAmount) + additionalAmount),
+      finalAmount: roundCurrency(Number(quoteDetails?.finalAmount ?? sale.finalAmount) + additionalAmount),
+    } : {};
     const finalized = await repository.finalizeSale(sale, {
       sale: {
         ...updatedQuote,
+        ...adjustedTotals,
         status: finalStatus,
         dueDate: finalization.dueDate || null,
         paymentTypeId: finalization.mainPaymentType?.id || null,
@@ -2243,8 +2284,8 @@ async function finalizeSaleFromScratch(body = {}) {
       userId: normalized.userId,
       discountType: normalized.discountType,
       discountValue: normalized.discountValue,
-      totalAmount: normalized.totalAmount,
-      finalAmount: normalized.finalAmount,
+      totalAmount: roundCurrency(normalized.totalAmount + (finalization.additionalAmount || 0)),
+      finalAmount: roundCurrency(normalized.finalAmount + (finalization.additionalAmount || 0)),
       status: finalStatus,
       dueDate: finalization.dueDate || null,
       paymentTypeId: finalization.mainPaymentType?.id || null,
@@ -2415,23 +2456,24 @@ async function cancelSaleItem(saleId, itemId, user, body = {}) {
     const remainingActiveItems = activeItems.filter(
       (item) => Number(item.idSaleItem) !== normalizedItemId,
     );
+    const additionalAmount = sumAdditionalAmounts(sale.PaymentReceipts || []);
     const nextTotalAmount = roundCurrency(
       remainingActiveItems.reduce(
         (acc, item) => acc + Number(item.quantity || 0) * Number(item.unitPrice || 0),
         0,
-      ),
+      ) + additionalAmount,
     );
     const activeItemsSubtotal = roundCurrency(
       activeItems.reduce((acc, item) => acc + Number(item.subtotal || 0), 0),
     );
     const saleDiscountAmount = roundCurrency(
-      Math.max(0, activeItemsSubtotal - Number(sale.finalAmount || 0)),
+      Math.max(0, activeItemsSubtotal - Number(sale.finalAmount || 0) + additionalAmount),
     );
     const remainingItemsSubtotal = roundCurrency(
       remainingActiveItems.reduce((acc, item) => acc + Number(item.subtotal || 0), 0),
     );
     const nextFinalAmount = roundCurrency(
-      Math.max(0, remainingItemsSubtotal - saleDiscountAmount),
+      Math.max(0, remainingItemsSubtotal - saleDiscountAmount) + additionalAmount,
     );
     const nextDiscountAmount = roundCurrency(Math.max(0, nextTotalAmount - nextFinalAmount));
 

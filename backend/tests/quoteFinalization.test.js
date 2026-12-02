@@ -48,9 +48,11 @@ function setup() {
     "../models": {
       sequelize,
       Sales: {
+        create: write((values) => Object.assign(sale, values)),
         findByPk: write(() => sale),
         findOne: write(() => sale),
       },
+      Customers: { findByPk: write(() => ({ fullName: "Cliente teste" })) },
       GarmentReferenceImages: { update: write() },
       SaleBudgetPaymentDrafts: { destroy: write() },
       SaleItems: {
@@ -61,6 +63,8 @@ function setup() {
         }),
       },
       CustomerMeasurementValues: { destroy: write() },
+      CustomerCredits: { update: write() },
+      CustomerCreditUsages: { create: write() },
     },
     "./productsRepository": { createProductsFromSale: async (_sale, rows, receivedTransaction) => {
       assert.equal(receivedTransaction, transaction);
@@ -69,7 +73,7 @@ function setup() {
     } },
     "./receivablesRepository": { createStandaloneReceipt: async (receipt, receivedTransaction) => {
       assert.equal(receivedTransaction, transaction);
-      state.receipt = receipt;
+      if (receipt.receiptType !== "CUSTOMER_CREDIT") state.receipt = receipt;
       return { idPaymentReceipt: 11 };
     }, createReceivableWithInstallments: async (receivable, receivedTransaction) => {
       assert.equal(receivedTransaction, transaction);
@@ -78,6 +82,14 @@ function setup() {
     } },
     "../services/financialEntriesService": financialEntries,
   });
+  repository.lockSaleFinancials = async () => {};
+  repository.getSaleById = async () => sale;
+  repository.getSaleForItemCancellation = async () => ({
+    ...sale, SaleItems: state.items, PaymentReceipts: [state.receipt],
+  });
+  repository.updateSaleItem = async () => {};
+  repository.updateSaleSummary = async (_id, values) => Object.assign(sale, values);
+  repository.cancelSale = async () => Object.assign(sale, { status: "CANCELLED" });
   const dependencies = Object.fromEntries(
     ["audits", "bank", "cash", "customerCredits"].map((name) => [`../repositories/${name}Repository`, {}]),
   );
@@ -85,6 +97,17 @@ function setup() {
     ...dependencies,
     "../models": { sequelize },
     "../repositories/salesRepository": repository,
+    "../repositories/auditsRepository": { createAudit: async () => {} },
+    "../repositories/bankRepository": { listEntriesBySaleId: async () => [] },
+    "../repositories/cashRepository": {
+      listEntriesBySaleId: async () => [{ idCashEntry: 1, ...state.movement }],
+      findReversalByOriginId: async () => null,
+    },
+    "../repositories/customerCreditsRepository": {
+      listActiveCreditsByCustomerId: async () => [{ idCustomerCredit: 1, balanceAmount: 20 }],
+      listCreditUsagesBySaleId: async () => [],
+      createCustomerCredit: async (credit) => { state.credit = credit; },
+    },
     "../repositories/cashSessionsRepository": { findOpenStoreSession: async () => ({ openedAt: new Date() }) },
     "../repositories/paymentTypesRepository": {
       getPaymentTypeById: async (id) => ({ idPaymentType: id, desc: id === 1 ? "DINHEIRO" : "CARNÊ" }),
@@ -138,4 +161,57 @@ test("impede a finalização com a lista de itens vazia", async () => {
   await assert.rejects(service.finalizeSale(10, { items: [], customerId: 2 }), { statusCode: 400 });
   assert.equal(sale.status, "BUDGET");
   assert.equal(state.receipt, null);
+});
+
+for (const choice of ["CHANGE", "ADDITIONAL"]) {
+  test(`venda à vista com crédito registra ${choice.toLowerCase()} pelo saldo em dinheiro`, async () => {
+    const { service, state } = setup();
+    const result = await service.finalizeSale(10, {
+      customerId: 2, items: [item("Peça mantida", 105)], totalAmount: 105, finalAmount: 100,
+      discountType: "FIXED", discountValue: 5, useCustomerCredit: true, customerCreditAmount: 20,
+      paymentTypeId: 1,
+      cashSettlement: {
+        amount: 100, expectedAmountDue: 80, excessDisposition: choice,
+        ...(choice === "ADDITIONAL" ? { additionalReason: "Ajuste na produção" } : {}),
+      },
+    });
+    const additional = choice === "ADDITIONAL" ? 20 : 0;
+    assert.equal(result.finalAmount, 100 + additional);
+    assert.equal(result.totalAmount, 105 + additional);
+    assert.equal(result.paymentPreview.remainingAmount, 0);
+    assert.equal(state.movement.amount, 80 + additional);
+    assert.equal(state.receipt.paymentBreakdown.deliveredAmount, 100);
+    assert.equal(state.receipt.paymentBreakdown.changeAmount, 20 - additional);
+    assert.equal(state.receipt.paymentBreakdown.additionalAmount, additional);
+  });
+}
+
+const cashSale = {
+  customerId: 2, items: [item("Peça mantida", 80), item("Peça retirada", 25)],
+  totalAmount: 105, finalAmount: 100, discountType: "FIXED", discountValue: 5, paymentTypeId: 1,
+  cashSettlement: { amount: 120, expectedAmountDue: 100, excessDisposition: "ADDITIONAL", additionalReason: "Ajuste" },
+};
+
+test("venda direta com adicional estorna todo o caixa no cancelamento integral", async () => {
+  const { service, state } = setup();
+  const created = await service.createSale(cashSale);
+  assert.equal(created.finalAmount, 120);
+  assert.equal(created.totalAmount, 125);
+  const cancelled = await service.cancelSale(10, { id: 7 }, { reason: "Teste" });
+  assert.equal(cancelled.status, "CANCELLED");
+  assert.equal(state.movement.movementType, "OUT");
+  assert.equal(state.movement.amount, 120);
+});
+
+test("cancelar uma peça preserva o desconto e o adicional no valor da venda", async () => {
+  const { service, state, sale } = setup();
+  await service.finalizeSale(10, cashSale);
+  const itemId = state.items[1].idSaleItem;
+  const result = await service.cancelSaleItem(10, itemId, { id: 7 }, {
+    reason: "Teste", financialResolution: "CREDIT",
+  });
+  assert.equal(result.nextFinalAmount, 95);
+  assert.equal(sale.totalAmount, 100);
+  assert.equal(sale.discountValue, 5);
+  assert.equal(state.credit.originalAmount, 25);
 });

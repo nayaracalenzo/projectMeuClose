@@ -2,6 +2,7 @@
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "../components/Button";
 import CustomerModal from "../components/CustomerModal";
+import ReceiptExcessModal, { type ReceiptExcessChoice } from "../components/ReceiptExcessModal";
 import DatePickerInput from "../components/DatePickerInput";
 import NoticeToast from "../components/NoticeToast";
 import CustomMadeClothing, {
@@ -706,6 +707,8 @@ export default function NewSalePage() {
   const [entryReferenceCode, setEntryReferenceCode] = useState("");
   const [paymentReferenceCode, setPaymentReferenceCode] = useState("");
   const [cashReceivedAmount, setCashReceivedAmount] = useState("");
+  const [cashExcessOpen, setCashExcessOpen] = useState(false);
+  const completingSale = useRef(false);
   const [cashSessionStatus, setCashSessionStatus] =
     useState<CashSessionStatusResponse | null>(null);
   const [openCashModalOpen, setOpenCashModalOpen] = useState(false);
@@ -2894,8 +2897,8 @@ export default function NewSalePage() {
     setStep(4);
   };
 
-  const handleCompleteSale = async () => {
-    if (!selectedCustomer || tableItems.length === 0 || hasSaleDiscountError) {
+  const handleCompleteSale = async (choice?: ReceiptExcessChoice) => {
+    if (completingSale.current || !selectedCustomer || tableItems.length === 0 || hasSaleDiscountError) {
       return;
     }
 
@@ -2904,26 +2907,38 @@ export default function NewSalePage() {
       return;
     }
 
-    if (requiresCashSessionForCurrentSale) {
-      const canContinue = await ensureCashSessionBeforeCashPayment();
-      if (!canContinue) {
-        setSaveMessage(
-          "A venda só será finalizada com o caixa da loja aberto.",
-        );
-        return;
-      }
+    if (!canSaveSale) return;
+    if (!doesNotGenerateDebt && changeAmount > 0 && !choice) {
+      setCashExcessOpen(true);
+      return;
     }
 
+    completingSale.current = true;
     try {
       setIsSaving(true);
       setSaveMessage("");
+      if (requiresCashSessionForCurrentSale && !(await ensureCashSessionBeforeCashPayment())) {
+        setCashExcessOpen(false);
+        setSaveMessage("A venda só será finalizada com o caixa da loja aberto.");
+        return;
+      }
       await flushSaleDraft();
-      const payload = buildFinalizePayload();
+      const basePayload = buildFinalizePayload();
 
-      if (!payload) {
+      if (!basePayload) {
         return;
       }
 
+      const payload = {
+        ...basePayload,
+        ...(!doesNotGenerateDebt && isImmediateCashPayment && parsedCashReceivedAmount > 0 ? {
+          cashSettlement: {
+            amount: parsedCashReceivedAmount,
+            expectedAmountDue: Number((discountedTotalValue - customerCreditToApply).toFixed(2)),
+            ...choice,
+          },
+        } : {}),
+      };
       if (draftSaleId !== null) {
         await updateRequest(`/sales/${draftSaleId}/finalize`, payload);
       } else {
@@ -2934,6 +2949,7 @@ export default function NewSalePage() {
       await resetSaleForm();
       navigate("/vendas");
     } catch (error: unknown) {
+      setCashExcessOpen(false);
       const message = getUserFacingApiErrorMessage(
         error,
         "Não foi possível concluir o pedido.",
@@ -2949,6 +2965,7 @@ export default function NewSalePage() {
         setSaveMessage(`${message} O rascunho desta venda continua salvo.`);
       }
     } finally {
+      completingSale.current = false;
       setIsSaving(false);
     }
   };
@@ -3896,7 +3913,7 @@ export default function NewSalePage() {
                     <Button
                       type="button"
                       className="w-full sm:w-auto"
-                      onClick={handleCompleteSale}
+                      onClick={() => handleCompleteSale()}
                       disabled={!canAttemptCompleteSale}
                     >
                       {isSaving ? "Concluindo..." : "Concluir venda"}
@@ -4019,6 +4036,17 @@ export default function NewSalePage() {
             </div>
           </div>
         </div>
+      )}
+
+      {cashExcessOpen && (
+        <ReceiptExcessModal
+          due={Number((discountedTotalValue - customerCreditToApply).toFixed(2))}
+          delivered={parsedCashReceivedAmount}
+          destination="no caixa"
+          busy={isSaving}
+          onClose={() => setCashExcessOpen(false)}
+          onConfirm={handleCompleteSale}
+        />
       )}
 
       <CustomerModal

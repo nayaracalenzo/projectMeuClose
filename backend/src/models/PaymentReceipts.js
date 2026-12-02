@@ -28,6 +28,10 @@ const PaymentReceiptsSchema = (sequelize, DataTypes) => {
         type: DataTypes.DECIMAL(10, 2),
         allowNull: false,
       },
+      paymentBreakdown: {
+        type: DataTypes.JSONB,
+        allowNull: true,
+      },
       paidAt: {
         type: DataTypes.DATE,
         allowNull: false,
