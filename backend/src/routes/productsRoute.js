@@ -8,6 +8,7 @@ router.use(authMiddleware);
 
 router.get("/status-options", controller.listProductStatusesController);
 router.get("/:id", controller.getProductByIdController);
+router.put("/bulk-status", controller.updateProductionStatusController);
 router.put("/:id", controller.updateProductByIdController);
 router.get("/", controller.listProductsController);
 

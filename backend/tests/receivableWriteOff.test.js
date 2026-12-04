@@ -48,15 +48,41 @@ function harness({ paid = 300, saleId = 12, second = true, fail = false } = {}) 
     ),
     updateReceivable: async (id, values) => { if (fail) throw Error("database failure"); Object.assign(state.title, values); },
     updateSaleFinancialSummary: async (id, values) => { if (id) Object.assign(state.sale, values); },
+    adjustSaleAmount: async (_id, delta) => { state.sale.finalAmount += delta; },
+    registerReceipt: async (id, payload) => {
+      const item = state.items.find((row) => row.idReceivableInstallment === id);
+      const principal = payload.paymentBreakdown.principalAmount;
+      const receipt = {
+        idPaymentReceipt: 2, amount: payload.amount, paidAt: payload.paidAt,
+        paymentBreakdown: payload.paymentBreakdown,
+      };
+      state.receipts.push(receipt);
+      item.paidAmount += principal;
+      item.status = item.paidAmount >= item.amount ? "PAID" : "PARTIAL";
+      state.title.openAmount -= principal;
+      state.cashEntries.push({ idCashEntry: 2, ...payload.financialMovement });
+      if (fail) throw Error("database failure");
+      return { receipt };
+    },
+    listInstallmentReceipts: async () => state.receipts,
+    getInstallmentById: async () => ({ Receivable: state.title }),
+    deletePaymentReceipt: async (id) => { state.receipts = state.receipts.filter((row) => row.idPaymentReceipt !== id); },
   };
   const service = load("../src/services/receivablesService.js", {
-    "../models": {}, "../repositories/financialAccountsRepository": {},
-    "../repositories/paymentTypesRepository": { getPaymentTypeById: async () => ({}) },
-    "../repositories/cashRepository": {}, "../repositories/bankRepository": {},
+    "../models": {}, "../repositories/financialAccountsRepository": {
+      findDefaultByScopeAndTarget: async () => ({ scope: "LOJA", targetType: "CASH" }),
+    },
+    "../repositories/paymentTypesRepository": { getPaymentTypeById: async () => ({ idPaymentType: 1, desc: "DINHEIRO" }) },
+    "../repositories/cashRepository": {
+      listEntriesByPaymentReceiptId: async (id) => state.cashEntries.filter((entry) => entry.idCashEntry === id),
+      findReversalByOriginId: async () => null,
+    },
+    "../repositories/bankRepository": { listEntriesByPaymentReceiptId: async () => [] },
     "../repositories/auditsRepository": { createAudit: async (audit) => {
       state.audits.push({ ...audit, idAudit: 9 }); return state.audits.at(-1);
     } },
-    "./financialEntriesService": {}, "../repositories/receivablesRepository": repository,
+    "./financialEntriesService": { createCashEntry: async (entry) => state.cashEntries.push(entry) },
+    "../repositories/receivablesRepository": repository,
   });
   const remove = async () => {
     const preview = await service.previewReceivableDeletion(42);
@@ -64,6 +90,85 @@ function harness({ paid = 300, saleId = 12, second = true, fail = false } = {}) 
   };
   return { service, state, remove };
 }
+
+const receiptPayment = { paymentTypeId: 1, paidAt: "2026-10-29", amount: 750, expectedAmountDue: 714 };
+
+for (const saleId of [12, null]) {
+  for (const excessDisposition of ["CHANGE", "ADDITIONAL"]) {
+    test(`parcela ${saleId ? "vinculada" : "avulsa"} registra e estorna ${excessDisposition.toLowerCase()}`, async () => {
+      const { service, state } = harness({ saleId });
+      const payment = {
+        ...receiptPayment,
+        excessDisposition,
+        ...(excessDisposition === "ADDITIONAL" ? { additionalReason: " Modificação da peça " } : {}),
+      };
+      await service.registerReceipt(42, payment);
+      const additional = excessDisposition === "ADDITIONAL" ? 36 : 0;
+      assert.equal(state.items[0].paidAmount, 1000);
+      assert.equal(state.title.openAmount, 500);
+      assert.equal(state.sale.finalAmount, 1500 + (saleId ? additional : 0));
+      assert.equal(state.cashEntries.at(-1).amount, 714 + additional);
+      const { receipts } = await service.listInstallmentReceipts(42);
+      assert.equal(receipts[0].paymentBreakdown, null);
+      assert.deepEqual(receipts[1].paymentBreakdown, {
+        deliveredAmount: 750, principalAmount: 700, interestAmount: 14,
+        changeAmount: 36 - additional, additionalAmount: additional,
+        additionalReason: additional ? "Modificação da peça" : null,
+      });
+      await assert.rejects(service.registerReceipt(42, payment), { statusCode: 400 });
+      await service.reverseLatestReceipt(42, { id: 7 }, { reason: "Teste de estorno" });
+      assert.equal(state.title.openAmount, 1200);
+      assert.equal(state.items[0].paidAmount, 300);
+      assert.equal(state.sale.finalAmount, 1500);
+      assert.equal(state.cashEntries.at(-1).movementType, "OUT");
+      assert.equal(state.cashEntries.at(-1).amount, 714 + additional);
+    });
+  }
+}
+
+test("valida escolha, motivo e valor devido antes de gravar", async () => {
+  const { service, state } = harness();
+  await assert.rejects(service.registerReceipt(42, receiptPayment), /excedente/);
+  await assert.rejects(service.registerReceipt(42, {
+    ...receiptPayment, excessDisposition: "ADDITIONAL", additionalReason: " ",
+  }), /motivo/);
+  await assert.rejects(service.registerReceipt(42, {
+    ...receiptPayment, expectedAmountDue: 700, excessDisposition: "CHANGE",
+  }), /valor devido mudou/);
+  assert.equal(state.receipts.length, 1);
+});
+
+test("falha ao gravar o financeiro preserva a parcela e o valor da venda", async () => {
+  const { service, state } = harness({ fail: true });
+  await assert.rejects(service.registerReceipt(42, {
+    ...receiptPayment, discardInterest: true, expectedAmountDue: 700,
+    excessDisposition: "ADDITIONAL", additionalReason: "Ajuste",
+  }), /database failure/);
+  assert.equal(state.items[0].paidAmount, 300);
+  assert.equal(state.receipts.length, 1);
+  assert.equal(state.cashEntries.length, 1);
+  assert.equal(state.sale.finalAmount, 1500);
+});
+
+test("mantém baixa parcial e exata e registra excedente de um centavo sem juros", async () => {
+  const { service, state } = harness();
+  const payment = { paymentTypeId: 1, paidAt: "2026-10-19", amount: 200 };
+  await service.registerReceipt(42, payment);
+  assert.equal(state.items[0].paidAmount, 500);
+  assert.equal(state.title.openAmount, 1000);
+
+  await service.registerReceipt(42, {
+    ...payment, paidAt: "2026-10-29", amount: 500.01, discardInterest: true,
+    expectedAmountDue: 500, excessDisposition: "CHANGE",
+  });
+  assert.equal(state.receipts.at(-1).paymentBreakdown.changeAmount, 0.01);
+  assert.equal(state.receipts.at(-1).paymentBreakdown.interestAmount, 0);
+  assert.equal(state.title.openAmount, 500);
+
+  await service.registerReceipt(43, { ...payment, amount: 500, expectedAmountDue: 500 });
+  assert.equal(state.receipts.at(-1).paymentBreakdown.changeAmount, 0);
+  assert.equal(state.title.openAmount, 0);
+});
 
 test("partial installment preserves receipts, other installments and original sale value", async () => {
   const { state, remove } = harness();

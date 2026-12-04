@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { FormControl, MenuItem, Select } from "@mui/material";
 import { Button } from "../components/Button";
 import CustomerModal from "../components/CustomerModal";
+import { ReceiptBreakdownDetails, type ReceiptBreakdown } from "../components/ReceiptExcessModal";
 import DatePickerInput from "../components/DatePickerInput";
 import NoticeToast from "../components/NoticeToast";
 import SearchableSelect from "../components/SearchableSelect";
@@ -57,6 +58,7 @@ type SaleReceipt = {
   paidAt: string;
   referenceCode: string | null;
   accountLabel: string | null;
+  paymentBreakdown?: ReceiptBreakdown | null;
   paymentType: {
     id: number;
     name: string;
@@ -129,6 +131,7 @@ type SaleDetailsResponse = {
   discountValue: number | null;
   totalAmount: number;
   finalAmount: number;
+  additionalAmount?: number;
   dueDate: string | null;
   installmentCount: number;
   createdAt: string;
@@ -541,7 +544,7 @@ export default function SaleDetailsPage() {
     const activeItemsSubtotal = sale.items
       .filter((item) => !item.isCancelled)
       .reduce((sum, item) => sum + item.subtotal, 0);
-    return Number(Math.max(0, activeItemsSubtotal - sale.finalAmount).toFixed(2));
+    return Number(Math.max(0, activeItemsSubtotal - sale.finalAmount + (sale.additionalAmount || 0)).toFixed(2));
   }, [sale]);
 
   const totalReceived = useMemo(() => {
@@ -1070,9 +1073,10 @@ export default function SaleDetailsPage() {
 
               <dl className="mt-2 grid gap-x-6">
                 {[
-                  ["Subtotal bruto", formatCurrency(sale.totalAmount)],
+                  ["Subtotal bruto", formatCurrency(sale.totalAmount - (sale.additionalAmount || 0))],
                   ["Desconto dos produtos", formatCurrency(totalItemDiscount)],
                   ["Desconto subtotal", formatCurrency(saleDiscountAmount)],
+                  ...(sale.additionalAmount ? [["Valor adicional", formatCurrency(sale.additionalAmount)]] : []),
                   ["Total final", formatCurrency(sale.finalAmount)],
                 ].map(([label, value]) => (
                   <div
@@ -1550,8 +1554,9 @@ export default function SaleDetailsPage() {
                         <td className="px-4 py-3 text-neutral-700">
                           {receipt.referenceCode || "-"}
                         </td>
-                        <td className="whitespace-nowrap rounded-r-lg px-4 py-3 text-right font-semibold text-primary">
+                        <td className="rounded-r-lg px-4 py-3 text-right font-semibold text-primary">
                           {formatCurrency(receipt.amount)}
+                          {receipt.paymentBreakdown && <ReceiptBreakdownDetails breakdown={receipt.paymentBreakdown} />}
                         </td>
                       </tr>
                     ))
@@ -1589,6 +1594,7 @@ export default function SaleDetailsPage() {
                       <p>Data: {formatDate(receipt.paidAt)}</p>
                       <p>Recebido em: {receipt.accountLabel || "-"}</p>
                       <p>Referência: {receipt.referenceCode || "-"}</p>
+                      {receipt.paymentBreakdown && <ReceiptBreakdownDetails breakdown={receipt.paymentBreakdown} />}
                     </div>
                   </div>
                 ))

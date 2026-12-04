@@ -285,6 +285,7 @@ async function listInstallments({
           )`),
           "latestReceiptPaidAt",
         ],
+        [installmentReceivedAmount, "receivedAmount"],
       ],
     },
     order: sortByDueDate
@@ -310,6 +311,15 @@ async function listInstallments({
   return ReceivableInstallments.findAndCountAll(query);
 }
 
+const installmentReceivedAmount = Sequelize.literal(`
+  "ReceivableInstallments"."paidAmount" + COALESCE((
+    SELECT SUM(receipt."amount" - (receipt."paymentBreakdown"->>'principalAmount')::numeric)
+    FROM "payment_receipts" AS receipt
+    WHERE receipt."receivableInstallmentId" = "ReceivableInstallments"."idReceivableInstallment"
+      AND receipt."paymentBreakdown" IS NOT NULL
+  ), 0)
+`);
+
 async function summarizeInstallments({ startDate, endDate, search, status, customerId } = {}) {
   const where = buildStatusWhere(status, buildInstallmentsWhere({ startDate, endDate, search }));
 
@@ -317,7 +327,7 @@ async function summarizeInstallments({ startDate, endDate, search, status, custo
     where,
     include: buildReceivablesInclude({ customerId, summary: true }),
     attributes: [
-      [sequelize.fn("COALESCE", sequelize.fn("SUM", sequelize.col("ReceivableInstallments.paidAmount")), 0), "totalReceived"],
+      [sequelize.fn("COALESCE", sequelize.fn("SUM", installmentReceivedAmount), 0), "totalReceived"],
       [
         sequelize.fn(
           "COALESCE",
@@ -457,13 +467,15 @@ async function registerReceipt(installmentId, payload, activeTransaction) {
         paymentTypeId: payload.paymentTypeId,
         receiptType: "INSTALLMENT",
         amount: payload.amount,
+        paymentBreakdown: payload.paymentBreakdown,
         paidAt: payload.paidAt,
         referenceCode: payload.referenceCode,
       },
       { transaction }
     );
 
-    const nextPaidAmount = Number(installment.paidAmount) + Number(payload.amount);
+    const principalAmount = Number(payload.paymentBreakdown?.principalAmount ?? payload.amount);
+    const nextPaidAmount = Number((Number(installment.paidAmount) + principalAmount).toFixed(2));
     const installmentAmount = Number(installment.amount);
     const installmentStatus =
       nextPaidAmount >= installmentAmount ? "PAID" : nextPaidAmount > 0 ? "PARTIAL" : "OPEN";
@@ -482,7 +494,7 @@ async function registerReceipt(installmentId, payload, activeTransaction) {
     );
 
     const receivable = installment.Receivable;
-    const nextOpenAmount = Math.max(0, Number(receivable.openAmount) - Number(payload.amount));
+    const nextOpenAmount = Number(Math.max(0, Number(receivable.openAmount) - principalAmount).toFixed(2));
     const receivableStatus =
       nextOpenAmount === 0 ? "PAID" : nextOpenAmount < Number(receivable.originalAmount) ? "PARTIAL" : "OPEN";
 
@@ -544,6 +556,7 @@ async function getInstallmentById(installmentId, transaction) {
           "paymentTypeId",
           "receiptType",
           "amount",
+          "paymentBreakdown",
           "paidAt",
           "referenceCode",
           "createdAt",
@@ -727,7 +740,15 @@ async function updateSaleFinancialSummary(saleId, values, transaction) {
   if (saleId) await Sales.update(values, { where: { idSale: saleId }, transaction });
 }
 
+async function adjustSaleAmount(saleId, amount, transaction) {
+  await Sales.increment({ totalAmount: amount, finalAmount: amount }, {
+    where: { idSale: saleId },
+    transaction,
+  });
+}
+
 module.exports = {
+  adjustSaleAmount,
   createReceivableWithInstallments,
   createStandaloneReceipt,
   getCustomerById,

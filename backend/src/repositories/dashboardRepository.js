@@ -103,7 +103,7 @@ async function summarizeMonthlyReceivables() {
     `
       SELECT
         COALESCE(SUM(ri."amount" - ri."waivedAmount"), 0) AS "totalAmount",
-        COALESCE(SUM(ri."paidAmount"), 0) AS "totalReceived",
+        COALESCE(SUM(ri."paidAmount" + COALESCE(receipt_extra.amount, 0)), 0) AS "totalReceived",
         COALESCE(
           SUM(
             CASE
@@ -135,6 +135,12 @@ async function summarizeMonthlyReceivables() {
           0
         ) AS "totalOverdue"
       FROM "receivable_installments" ri
+      LEFT JOIN LATERAL (
+        SELECT SUM(pr."amount" - (pr."paymentBreakdown"->>'principalAmount')::numeric) AS amount
+        FROM "payment_receipts" pr
+        WHERE pr."receivableInstallmentId" = ri."idReceivableInstallment"
+          AND pr."paymentBreakdown" IS NOT NULL
+      ) receipt_extra ON TRUE
       INNER JOIN "receivables" r
         ON r."idReceivable" = ri."receivableId"
       LEFT JOIN "sales" s ON s."idSale" = r."saleId"

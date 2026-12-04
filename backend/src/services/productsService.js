@@ -112,6 +112,18 @@ function formatMeasurementsSummary(measurements) {
     .join(" | ");
 }
 
+function isCancelledProductionStatus(description) {
+  return /^cancelad[ao]$/i.test(String(description || "").trim());
+}
+
+function canUpdateProductionStatus(product) {
+  const items = product.SaleItems || [];
+  return !isCancelledProductionStatus(product.Status?.desc) &&
+    items.some((item) => item.itemType === "CUSTOM_MADE" && item.Sale) &&
+    !items.some((item) => item.metadata?.cancellation?.cancelledAt ||
+      ["CANCELLED", "BUDGET"].includes(item.Sale?.status));
+}
+
 function mapProductRow(product, measurementsBySaleId = new Map()) {
   const customer = product.Customer || product.Customers;
   const employee = product.Employee || product.Employees;
@@ -144,6 +156,7 @@ function mapProductRow(product, measurementsBySaleId = new Map()) {
     clothingType: clothingType?.desc || null,
     seamstress: employee?.shortName || null,
     status: status?.desc || null,
+    canUpdateProductionStatus: canUpdateProductionStatus(product),
     finalValue: Number(product.finalValue || 0),
     testDate: product.testDate,
     createdAt: product.createdAt,
@@ -522,6 +535,39 @@ async function listProductStatuses() {
   }));
 }
 
+async function updateProductionStatus(body = {}) {
+  const { productIds, statusId } = body || {};
+  const isValidId = (value) => Number.isInteger(value) && value > 0 && value <= 2147483647;
+  if (!Array.isArray(productIds) || productIds.length < 1 || productIds.length > 10 ||
+      !productIds.every(isValidId) || new Set(productIds).size !== productIds.length) {
+    throw validationError("Selecione de 1 a 10 itens de produção distintos.");
+  }
+  if (!isValidId(statusId)) {
+    throw validationError("Selecione um status válido.");
+  }
+
+  return repository.sequelize.transaction(async (transaction) => {
+    const status = await repository.getProductStatusById(statusId, transaction);
+    if (!status || isCancelledProductionStatus(status.desc)) {
+      throw validationError("Selecione um status de produção válido. Cancelamentos não são alterados.");
+    }
+
+    const products = await repository.lockProductionProducts(productIds, transaction);
+    if (products.length !== productIds.length || products.some((product) => !canUpdateProductionStatus(product))) {
+      throw validationError("Um ou mais itens estão cancelados ou indisponíveis. O lote não foi alterado.");
+    }
+
+    const changedIds = products.filter((product) => product.statusId !== statusId).map((product) => product.id);
+    if (!changedIds.length) return { updatedCount: 0 };
+
+    const updatedCount = await repository.updateProductionProductsStatus(changedIds, statusId, transaction);
+    if (updatedCount !== changedIds.length) {
+      throw validationError("Um ou mais itens ficaram indisponíveis. O lote não foi alterado.");
+    }
+    return { updatedCount };
+  });
+}
+
 async function getProductById(id) {
   const normalizedId = Number(id);
   if (!Number.isInteger(normalizedId) || normalizedId <= 0) {
@@ -614,6 +660,7 @@ async function updateProductByIdWithMeasurements(id, body) {
 }
 
 module.exports = {
+  updateProductionStatus,
   getProductById,
   listProducts,
   listProductStatuses,

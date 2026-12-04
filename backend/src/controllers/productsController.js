@@ -36,9 +36,19 @@ async function updateProductByIdController(req, res, next) {
   }
 }
 
+async function updateProductionStatusController(req, res, next) {
+  try {
+    const data = await service.updateProductionStatus(req.body);
+    return res.status(200).json(data);
+  } catch (error) {
+    return next(error);
+  }
+}
+
 module.exports = {
   getProductByIdController,
   listProductsController,
   listProductStatusesController,
   updateProductByIdController,
+  updateProductionStatusController,
 };

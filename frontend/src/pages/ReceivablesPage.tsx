@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Eye, EyeClosed } from "lucide-react";
 import { Button } from "../components/Button";
 import CustomerModal from "../components/CustomerModal";
+import ReceiptExcessModal, {
+  ReceiptBreakdownDetails,
+  type ReceiptBreakdown,
+  type ReceiptExcessChoice,
+} from "../components/ReceiptExcessModal";
 import GlobalMutationLoadingOverlay from "../components/GlobalMutationLoadingOverlay";
 import { useMutationLoading } from "../contexts/MutationLoadingContext";
 import DatePickerInput from "../components/DatePickerInput";
@@ -55,6 +60,8 @@ interface ReceivableRow {
   paymentTypeName: string | null;
   amount: number;
   paidAmount: number;
+  receivedAmount?: number;
+  paymentBreakdown?: ReceiptBreakdown | null;
   lastPaidAt: string | null;
   openAmount: number;
 }
@@ -73,6 +80,7 @@ interface DeletionPreview {
 interface PaymentTypeOption {
   id: number;
   name: string;
+  kind?: string;
 }
 
 interface FinancialTargetHint {
@@ -110,6 +118,7 @@ interface InstallmentReceiptOption {
   paidAt: string;
   referenceCode: string | null;
   receiptType: string;
+  paymentBreakdown?: ReceiptBreakdown | null;
   paymentType: {
     id: number;
     name: string;
@@ -139,7 +148,6 @@ type ToastState = {
 };
 
 const PAGE_SIZE = 10;
-const MONTHLY_INTEREST_RATE = 0.06;
 const HIDDEN_VALUE = "R$ •••••";
 const EMPTY_TOAST: ToastState = {
   open: false,
@@ -204,10 +212,11 @@ const normalizePaymentTypeLabel = (value: string) =>
     .replace(/[\u0300-\u036f]/g, "")
     .toUpperCase();
 
-const resolveSettlementTargetByPaymentTypeName = (
-  paymentTypeName?: string | null,
-) => {
-  const normalized = normalizePaymentTypeLabel(paymentTypeName || "");
+const resolveSettlementTarget = (paymentType?: PaymentTypeOption | null) => {
+  if (paymentType?.kind) {
+    return paymentType.kind === "CASH" || paymentType.kind === "BOOKLET" ? "CAIXA" : "BANCO";
+  }
+  const normalized = normalizePaymentTypeLabel(paymentType?.name || "");
 
   if (normalized === "DINHEIRO" || normalized === "CARNE") {
     return "CAIXA";
@@ -259,15 +268,8 @@ const getHistoryLabel = (row: ReceivableRow) => {
 };
 
 const calculateOverdueDays = (dueDate: string, paymentDate: string) => {
-  const due = new Date(dueDate);
-  const paid = new Date(paymentDate);
-  due.setHours(0, 0, 0, 0);
-  paid.setHours(0, 0, 0, 0);
-
-  const diff = paid.getTime() - due.getTime();
-  if (diff <= 0) return 0;
-
-  return Math.floor(diff / (1000 * 60 * 60 * 24));
+  const diff = Date.parse(paymentDate.slice(0, 10)) - Date.parse(dueDate.slice(0, 10));
+  return Number.isFinite(diff) ? Math.max(0, diff / 86400000) : 0;
 };
 
 export default function ReceivablesPage() {
@@ -313,6 +315,10 @@ export default function ReceivablesPage() {
   const [receiptReferenceCode, setReceiptReferenceCode] = useState("");
   const [discardInterest, setDiscardInterest] = useState(false);
   const [receiptConfirmOpen, setReceiptConfirmOpen] = useState(false);
+  const [receiptSaving, setReceiptSaving] = useState(false);
+  const receiptSubmitting = useRef(false);
+  const [receiptHistory, setReceiptHistory] = useState<InstallmentReceiptOption[] | null>(null);
+  const [receiptHistoryLoading, setReceiptHistoryLoading] = useState(false);
   const [cashSessionStatus, setCashSessionStatus] =
     useState<CashSessionStatusResponse | null>(null);
   const [openCashModalOpen, setOpenCashModalOpen] = useState(false);
@@ -462,10 +468,8 @@ export default function ReceivablesPage() {
 
   const currentInterest = useMemo(() => {
     if (!selectedRow || discardInterest || overdueDays <= 0) return 0;
-    const dailyRate = MONTHLY_INTEREST_RATE / 30;
-    return Number(
-      (selectedRow.openAmount * dailyRate * overdueDays).toFixed(2),
-    );
+    const principalCents = Math.round(selectedRow.openAmount * 100);
+    return Math.round(principalCents * overdueDays / 500) / 100;
   }, [discardInterest, overdueDays, selectedRow]);
 
   const amountDue = useMemo(() => {
@@ -770,9 +774,7 @@ export default function ReceivablesPage() {
     const selectedPaymentType =
       paymentTypes.find((item) => String(item.id) === receiptPaymentTypeId) ||
       null;
-    const selectedSettlementTarget = resolveSettlementTargetByPaymentTypeName(
-      selectedPaymentType?.name,
-    );
+    const selectedSettlementTarget = resolveSettlementTarget(selectedPaymentType);
 
     if (
       !(await ensureCashSessionBeforeStoreCashSettlement(
@@ -889,13 +891,44 @@ export default function ReceivablesPage() {
     }
   };
 
-  const handleConfirmRegisterReceipt = async () => {
-    if (!selectedRow) return;
+  const handleOpenReceiptHistory = async () => {
+    if (!selectedRow || receiptHistoryLoading) return;
+    if (selectedRow.id < 0) {
+      setReceiptHistory([{
+        id: -selectedRow.id,
+        amount: selectedRow.paidAmount,
+        paidAt: selectedRow.lastPaidAt || selectedRow.dueDate,
+        referenceCode: null,
+        receiptType: selectedRow.parcela,
+        paymentType: null,
+        paymentBreakdown: selectedRow.paymentBreakdown,
+      }]);
+      return;
+    }
+    setReceiptHistoryLoading(true);
+    try {
+      const data = await getRequest(`/receivables/${selectedRow.id}/receipts`) as {
+        receipts: InstallmentReceiptOption[];
+      };
+      setReceiptHistory(data.receipts);
+    } catch (error: unknown) {
+      setMessage(getUserFacingApiErrorMessage(error, "Não foi possível consultar os recebimentos."));
+    } finally {
+      setReceiptHistoryLoading(false);
+    }
+  };
 
+  const handleConfirmRegisterReceipt = async (choice?: ReceiptExcessChoice) => {
+    if (!selectedRow || receiptSubmitting.current || (hasChange && !choice)) return;
+
+    receiptSubmitting.current = true;
+    setReceiptSaving(true);
     try {
       await postRequest(`/receivables/${selectedRow.id}/receipts`, {
         paymentTypeId: Number(receiptPaymentTypeId),
-        amount: settledAmount,
+        amount: parseCurrencyToNumber(receiptAmount),
+        expectedAmountDue: amountDue,
+        ...choice,
         paidAt: receiptPaidAt,
         referenceCode: receiptReferenceCode || null,
         discardInterest,
@@ -905,7 +938,7 @@ export default function ReceivablesPage() {
         open: true,
         tone: "success",
         title: "Conta a receber",
-        message: "Recebimento quitado com sucesso.",
+        message: "Recebimento registrado com sucesso.",
       });
       resetQuitFlow();
       await fetchRows();
@@ -926,6 +959,10 @@ export default function ReceivablesPage() {
           "Não foi possível quitar o recebimento.",
         ),
       );
+      await fetchRows();
+    } finally {
+      receiptSubmitting.current = false;
+      setReceiptSaving(false);
     }
   };
 
@@ -1187,6 +1224,14 @@ export default function ReceivablesPage() {
           >
             Quitar
           </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleOpenReceiptHistory}
+            disabled={!selectedRow || selectedRow.paidAmount <= 0 || receiptHistoryLoading}
+          >
+            Ver recebimentos
+          </Button>
           {/* <Button
             variant="secondary"
             size="sm"
@@ -1293,7 +1338,7 @@ export default function ReceivablesPage() {
                     Recebido
                   </p>
                   <p className="mt-1 text-primary">
-                    {formatCurrency(row.paidAmount)}
+                    {formatCurrency(row.receivedAmount ?? row.paidAmount)}
                   </p>
                 </div>
               </div>
@@ -1421,7 +1466,7 @@ export default function ReceivablesPage() {
                     {formatCurrency(row.amount)}
                   </td>
                   <td className="px-4 py-3 text-right text-[14px] text-neutral-700">
-                    {formatCurrency(row.paidAmount)}
+                    {formatCurrency(row.receivedAmount ?? row.paidAmount)}
                   </td>
                   <td className="px-4 py-3 text-right text-[14px] font-semibold text-primary">
                     {formatCurrency(row.openAmount)}
@@ -1700,15 +1745,26 @@ export default function ReceivablesPage() {
         ) : null}
       </CustomerModal>
 
+      {receiptConfirmOpen && selectedRow && hasChange && (
+        <ReceiptExcessModal
+          due={amountDue}
+          delivered={parseCurrencyToNumber(receiptAmount)}
+          destination={resolveSettlementTarget(
+            paymentTypes.find((type) => String(type.id) === receiptPaymentTypeId),
+          ) === "CAIXA" ? "no caixa" : "no banco"}
+          busy={receiptSaving}
+          onClose={handleCloseReceiptConfirmation}
+          onConfirm={handleConfirmRegisterReceipt}
+        />
+      )}
+
       <CustomerModal
-        open={receiptConfirmOpen && Boolean(selectedRow)}
+        open={receiptConfirmOpen && Boolean(selectedRow) && !hasChange}
         onClose={handleCloseReceiptConfirmation}
-        title={hasChange ? "Confirmar devolução de troco" : "Confirmar quitação"}
+        title="Confirmar quitação"
         size="sm"
         subtitle={
-          hasChange
-            ? "O valor informado é maior que o valor devido."
-            : principalRemainingAfterPayment > 0
+          principalRemainingAfterPayment > 0
               ? "O valor pago é menor que o saldo principal e vai gerar saldo restante."
               : "Confirme a quitação da conta a receber."
         }
@@ -1717,9 +1773,7 @@ export default function ReceivablesPage() {
           <div className="space-y-5">
             <div className="rounded-lg border border-outline-variant/35 bg-surface-lowest p-4">
               <p className="text-sm text-primary">
-                {hasChange
-                  ? `Dos ${receiptAmount} informados, ${formatCurrency(settledAmount)} serão registrados como recebimento e ${formatCurrency(changeAmount)} serão devolvidos como troco.`
-                  : principalRemainingAfterPayment > 0
+                {principalRemainingAfterPayment > 0
                     ? `O pagamento de ${formatCurrency(settledAmount)} deixará saldo restante de ${formatCurrency(principalRemainingAfterPayment)}. Deseja continuar?`
                     : `O pagamento de ${formatCurrency(settledAmount)} quitará a conta selecionada. Deseja continuar?`}
               </p>
@@ -1728,24 +1782,39 @@ export default function ReceivablesPage() {
               <Button
                 variant="primary"
                 size="sm"
-                onClick={handleConfirmRegisterReceipt}
+                onClick={() => handleConfirmRegisterReceipt()}
                 disabled={
                   !receiptPaymentTypeId ||
-                  settledAmount <= 0
+                  settledAmount <= 0 || receiptSaving
                 }
               >
-                {hasChange ? "Confirmar troco" : "Confirmar"}
+                Confirmar
               </Button>
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={handleCloseReceiptConfirmation}
               >
-                {hasChange ? "Voltar" : "Cancelar"}
+                Cancelar
               </Button>
             </div>
           </div>
         ) : null}
+      </CustomerModal>
+
+      <CustomerModal open={receiptHistory !== null} title="Recebimentos" size="sm" onClose={() => setReceiptHistory(null)}>
+        {receiptHistory?.length === 0 && <p>Nenhum recebimento registrado.</p>}
+        <ul className="space-y-3">
+          {receiptHistory?.map((receipt) => (
+            <li key={receipt.id} className="space-y-2 rounded border border-outline-variant/35 p-3">
+              <div className="flex justify-between gap-3 text-sm font-semibold text-primary">
+                <span>{formatDate(receipt.paidAt)}{receipt.paymentType ? ` · ${receipt.paymentType.name}` : ""}</span>
+                <span>{formatCurrency(receipt.amount)}</span>
+              </div>
+              {receipt.paymentBreakdown && <ReceiptBreakdownDetails breakdown={receipt.paymentBreakdown} />}
+            </li>
+          ))}
+        </ul>
       </CustomerModal>
 
       <CustomerModal

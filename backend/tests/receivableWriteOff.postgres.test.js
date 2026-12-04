@@ -37,6 +37,18 @@ test("PostgreSQL: migrations, write-off, concurrency, rollback and preserved rec
   models.ReceivableInstallments.belongsTo(models.PaymentTypes, { foreignKey: "paymentTypeId" });
   models.Receivables.belongsTo(models.Customers, { foreignKey: "customerId" });
   models.PaymentReceipts.belongsTo(models.PaymentTypes, { foreignKey: "paymentTypeId" });
+  const cashEntries = sequelize.define("TestCashEntry", {
+    paymentReceiptId: DataTypes.INTEGER,
+    amount: DataTypes.DECIMAL(10, 2),
+    movementType: DataTypes.STRING,
+    reversalOfCashEntryId: DataTypes.INTEGER,
+    description: DataTypes.STRING,
+    category: DataTypes.STRING,
+    scope: DataTypes.STRING,
+  });
+  const breakdownAttribute = models.PaymentReceipts.rawAttributes.paymentBreakdown;
+  delete models.PaymentReceipts.rawAttributes.paymentBreakdown;
+  models.PaymentReceipts.refreshAttributes();
   const newAttributes = {};
   for (const key of ["deletionAuditId", "waivedAmount"]) {
     newAttributes[key] = models.ReceivableInstallments.rawAttributes[key];
@@ -49,13 +61,18 @@ test("PostgreSQL: migrations, write-off, concurrency, rollback and preserved rec
     describeTable: (name) => qi.describeTable(table(name)),
     showIndex: (name) => qi.showIndex(table(name)),
     addIndex: (name, fields, options) => qi.addIndex(table(name), fields, options),
+    removeIndex: (name, key) => qi.removeIndex(table(name), key),
     addColumn: (name, key, options) => qi.addColumn(table(name), key, {
       ...options, ...(options.references ? { references: { ...options.references, model: table(options.references.model) } } : {}),
     }),
     removeColumn: (name, key) => qi.removeColumn(table(name), key),
   };
-  const migrations = [require("../src/migrations/20260914100000-add-installment-deletion-audit"),
-    require("../src/migrations/20260914101000-add-installment-waived-amount")];
+  const migrations = [
+    require("../src/migrations/20260914100000-add-installment-deletion-audit"),
+    require("../src/migrations/20260914101000-add-installment-waived-amount"),
+    require("../src/migrations/20261128120000-add-payment-receipt-breakdown"),
+    require("../src/migrations/20261128121000-index-payment-receipt-breakdown-by-installment"),
+  ];
   let createdSchema = false;
   try {
     await sequelize.createSchema(schema); createdSchema = true;
@@ -65,17 +82,41 @@ test("PostgreSQL: migrations, write-off, concurrency, rollback and preserved rec
     for (const migration of migrations) await migration.up(migrationInterface, Sequelize);
     Object.assign(models.ReceivableInstallments.rawAttributes, newAttributes);
     models.ReceivableInstallments.refreshAttributes();
+    models.PaymentReceipts.rawAttributes.paymentBreakdown = breakdownAttribute;
+    models.PaymentReceipts.refreshAttributes();
+    let rejectCashEntry = false;
+    const financialEntries = {
+      async createCashEntry(values, transaction) {
+        const entry = await cashEntries.create(values, { transaction });
+        if (rejectCashEntry) throw new Error("Test cash movement failure");
+        return entry;
+      },
+    };
     const audits = load("../src/repositories/auditsRepository.js", { "../models": models });
     const repository = load("../src/repositories/receivablesRepository.js", {
-      "../models": models, "../services/financialEntriesService": {},
+      "../models": models, "../services/financialEntriesService": financialEntries,
+    });
+    const dashboard = load("../src/repositories/dashboardRepository.js", {
+      "../models": { sequelize: { query: (sql, options) => sequelize.query(
+        sql.replace(/"(receivable_installments|receivables|sales|payment_receipts)"/g, (_, name) => `"${schema}"."${name}"`), options,
+      ) } },
     });
     const service = load("../src/services/receivablesService.js", {
       "../models": models, "../repositories/receivablesRepository": repository,
       "../repositories/auditsRepository": audits,
-      "../repositories/cashRepository": {}, "../repositories/bankRepository": {},
-      "../repositories/financialAccountsRepository": {},
+      "../repositories/cashRepository": {
+        listEntriesByPaymentReceiptId: (paymentReceiptId, transaction) =>
+          cashEntries.findAll({ where: { paymentReceiptId }, transaction, raw: true })
+            .then((entries) => entries.map((entry) => ({ ...entry, idCashEntry: entry.id }))),
+        findReversalByOriginId: (id, transaction) =>
+          cashEntries.findOne({ where: { reversalOfCashEntryId: id }, transaction }),
+      },
+      "../repositories/bankRepository": { listEntriesByPaymentReceiptId: async () => [] },
+      "../repositories/financialAccountsRepository": {
+        findDefaultByScopeAndTarget: async () => ({ scope: "LOJA", targetType: "CASH" }),
+      },
       "../repositories/paymentTypesRepository": { getPaymentTypeById: (key) => models.PaymentTypes.findByPk(key) },
-      "./financialEntriesService": {},
+      "./financialEntriesService": financialEntries,
     });
     await models.Customers.create({ idCustomer: 1, fullName: "TEST ONLY" });
     await models.PaymentTypes.create({ idPaymentType: 1, desc: "DUPLICATA" });
@@ -169,11 +210,6 @@ test("PostgreSQL: migrations, write-off, concurrency, rollback and preserved rec
     await t.test("dashboard retains received amounts after all installments are excluded", async () => {
       const { id, title, items } = await fixture();
       await models.ReceivableInstallments.update({ dueDate: new Date() }, { where: { receivableId: title.idReceivable } });
-      const dashboard = load("../src/repositories/dashboardRepository.js", {
-        "../models": { sequelize: { query: (sql, options) => sequelize.query(
-          sql.replace(/"(receivable_installments|receivables|sales)"/g, (_, name) => `"${schema}"."${name}"`), options,
-        ) } },
-      });
       const before = await dashboard.summarizeMonthlyReceivables();
       for (const key of [id, items[1].idReceivableInstallment]) {
         const preview = await service.previewReceivableDeletion(key);
@@ -200,6 +236,43 @@ test("PostgreSQL: migrations, write-off, concurrency, rollback and preserved rec
       assert.equal(Number(items[0].waivedAmount), 700);
       assert.equal(items[0].status, "CANCELLED");
       await assert.rejects(service.registerReceipt(id, { paymentTypeId: 1, amount: 100, paidAt: "2026-09-14" }), { statusCode: 400 });
+    });
+    await t.test("additional receipt commits the actual movement and reverses only the original debt", async () => {
+      const { id, title, sale, items } = await fixture();
+      const payment = {
+        amount: 750, paymentTypeId: 1, paidAt: "2026-10-29",
+        expectedAmountDue: 714, excessDisposition: "ADDITIONAL", additionalReason: "Ajuste na produção",
+      };
+      const summaryBefore = await dashboard.summarizeMonthlyReceivables();
+      rejectCashEntry = true;
+      try { await assert.rejects(service.registerReceipt(id, payment), /Test cash movement failure/); }
+      finally { rejectCashEntry = false; }
+      await title.reload(); await sale.reload();
+      assert.equal(Number(title.openAmount), 1200);
+      assert.equal(Number(sale.finalAmount), 1500);
+      assert.equal(await models.PaymentReceipts.count({ where: { receivableInstallmentId: id } }), 1);
+      assert.equal(await cashEntries.count(), 0);
+
+      const results = await Promise.allSettled([service.registerReceipt(id, payment), service.registerReceipt(id, payment)]);
+      assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+      const receiptId = results.find((result) => result.status === "fulfilled").value.receiptId;
+      await title.reload(); await sale.reload(); await items[0].reload();
+      assert.equal(Number(items[0].paidAmount), 1000);
+      assert.equal(Number(title.openAmount), 500);
+      assert.equal(Number(sale.finalAmount), 1536);
+      assert.equal(Number(sale.totalAmount), 1536);
+      assert.equal((await models.PaymentReceipts.findByPk(receiptId)).paymentBreakdown.additionalAmount, 36);
+      assert.equal(Number((await cashEntries.findOne({ where: { paymentReceiptId: receiptId } })).amount), 750);
+      const summaryAfter = await dashboard.summarizeMonthlyReceivables();
+      assert.equal(summaryAfter.totalReceived - summaryBefore.totalReceived, 750);
+      assert.equal(summaryBefore.totalOpen - summaryAfter.totalOpen, 700);
+
+      await service.reverseLatestReceipt(id, { id: 1 }, { reason: "Teste", paymentReceiptId: receiptId });
+      await title.reload(); await sale.reload(); await items[0].reload();
+      assert.equal(Number(items[0].paidAmount), 300);
+      assert.equal(Number(title.openAmount), 1200);
+      assert.equal(Number(sale.finalAmount), 1500);
+      assert.equal(Number((await cashEntries.findOne({ where: { paymentReceiptId: receiptId, movementType: "OUT" } })).amount), 750);
     });
   } finally {
     if (createdSchema) await sequelize.dropSchema(schema, { cascade: true });

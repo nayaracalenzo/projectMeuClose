@@ -146,7 +146,7 @@ function getProductInclude(filters = {}) {
       include: [
         {
           model: Sales,
-          attributes: ["idSale"],
+          attributes: ["idSale", "status"],
           required: false,
           include: [
             {
@@ -531,6 +531,48 @@ async function listProductStatuses() {
   });
 }
 
+async function getProductStatusById(id, transaction) {
+  return Status.findByPk(id, {
+    attributes: ["id", "desc"],
+    transaction,
+    lock: transaction.LOCK.SHARE,
+  });
+}
+
+async function lockProductionProducts(productIds, transaction) {
+  const where = { id: { [Op.in]: productIds }, dsbl: false };
+  const locked = await Products.findAll({
+    where,
+    attributes: ["id"],
+    order: [["id", "ASC"]],
+    lock: transaction.LOCK.UPDATE,
+    transaction,
+  });
+  if (locked.length !== productIds.length) return [];
+
+  return Products.findAll({
+    where,
+    attributes: ["id", "statusId"],
+    include: [
+      { model: Status, attributes: ["desc"] },
+      {
+        model: SaleItems,
+        attributes: ["idSaleItem", "itemType", "metadata"],
+        include: [{ model: Sales, attributes: ["idSale", "status"] }],
+      },
+    ],
+    transaction,
+  });
+}
+
+async function updateProductionProductsStatus(productIds, statusId, transaction) {
+  const [updatedCount] = await Products.update({ statusId }, {
+    where: { id: { [Op.in]: productIds }, dsbl: false },
+    transaction,
+  });
+  return updatedCount;
+}
+
 async function listMeasurementDefinitions() {
   return MeasurementDefinitions.findAll({
     where: {
@@ -722,6 +764,9 @@ module.exports = {
   listMeasurementDefinitions,
   listMeasurementValuesBySaleIds,
   listProductStatuses,
+  getProductStatusById,
+  lockProductionProducts,
+  updateProductionProductsStatus,
   saveMeasurementValuesBySaleId,
   sequelize,
   syncProductFromSaleItem,

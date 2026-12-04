@@ -12,6 +12,7 @@ const {
 } = require("../utils/paymentTypeRules");
 const { normalizeShortOrIsoDateToIso } = require("../utils/normalizeDate");
 const balance = require("../utils/receivableBalance");
+const { installmentDue, settleReceipt } = require("../utils/receiptSettlement");
 
 function createReceivablesValidationError(message, statusCode = 400) {
   const error = validationError(message, {
@@ -595,6 +596,7 @@ async function listInstallments({
         paymentFlow: normalizedPaymentType?.financialFlow || null,
         amount: Number(item.amount),
         paidAmount: Number(item.paidAmount),
+        receivedAmount: Number(item.get?.("receivedAmount") ?? item.paidAmount),
         lastPaidAt: latestReceiptPaidAt || null,
         openAmount: openBalance,
       };
@@ -652,6 +654,8 @@ async function listInstallments({
       paymentTypeName: paymentType?.desc || null,
       amount: Number(receipt.amount || 0),
       paidAmount: Number(receipt.amount || 0),
+      receivedAmount: Number(receipt.amount || 0),
+      paymentBreakdown: receipt.paymentBreakdown || null,
       lastPaidAt: receipt.paidAt,
       openAmount: 0,
     };
@@ -718,6 +722,15 @@ async function registerReceipt(installmentId, body = {}) {
         null,
       );
     const saleId = installment.Receivable?.saleId || null;
+    const principal = balance.openBalance(installment);
+    const settled = settleReceipt({
+      amount,
+      principal,
+      due: installmentDue(principal, installment.interestBaseDate || installment.dueDate, body.paidAt, discardInterest),
+      expectedAmountDue: body.expectedAmountDue,
+      excessDisposition: body.excessDisposition,
+      additionalReason: body.additionalReason,
+    });
     const financialAccount = await getFinancialAccountOrDefault({
       fieldName: "Recebido em",
       defaultTargetType: resolveDefaultFinancialTargetType(normalizedPaymentType),
@@ -725,7 +738,8 @@ async function registerReceipt(installmentId, body = {}) {
 
     const created = await repository.registerReceipt(normalizedInstallmentId, {
       paymentTypeId,
-      amount,
+      amount: settled.amount,
+      paymentBreakdown: settled.breakdown,
       paidAt,
       referenceCode,
       discardInterest,
@@ -740,7 +754,7 @@ async function registerReceipt(installmentId, body = {}) {
           paymentTypeName: normalizedPaymentType.name,
         }),
         accountLabel: financialAccount.targetType === "BANK" ? financialAccount.desc : null,
-        amount,
+        amount: settled.amount,
         occurredAt: paidAt,
         paymentTypeId,
         referenceCode,
@@ -750,6 +764,9 @@ async function registerReceipt(installmentId, body = {}) {
 
     if (created === undefined) {
       throw notFoundError("Parcela nao encontrada.");
+    }
+    if (saleId && settled.breakdown.additionalAmount > 0) {
+      await repository.adjustSaleAmount(saleId, settled.breakdown.additionalAmount, transaction);
     }
 
     return {
@@ -960,14 +977,15 @@ async function reverseLatestReceipt(installmentId, user, body = {}) {
       transaction,
     );
 
-    const nextPaidAmount = Math.max(0, Number(installment.paidAmount || 0) - Number(targetReceipt.amount || 0));
+    const principalAmount = Number(targetReceipt.paymentBreakdown?.principalAmount ?? targetReceipt.amount ?? 0);
+    const nextPaidAmount = balance.money(Math.max(0, Number(installment.paidAmount || 0) - principalAmount));
     const nextInstallment = {
       ...installment.get({ plain: true }),
       paidAmount: nextPaidAmount,
     };
     const nextInstallmentStatus = resolveInstallmentStatus(nextInstallment);
     const receivable = installment.Receivable;
-    const nextOpenAmount = Number(receivable.openAmount || 0) + Number(targetReceipt.amount || 0);
+    const nextOpenAmount = balance.money(Number(receivable.openAmount || 0) + principalAmount);
     const receivableStatus =
       nextOpenAmount <= 0
         ? "PAID"
@@ -985,6 +1003,10 @@ async function reverseLatestReceipt(installmentId, user, body = {}) {
       status: receivableStatus,
     }, transaction);
 
+    const additionalAmount = Number(targetReceipt.paymentBreakdown?.additionalAmount || 0);
+    if (receivable.saleId && additionalAmount > 0) {
+      await repository.adjustSaleAmount(receivable.saleId, -additionalAmount, transaction);
+    }
     await repository.deletePaymentReceipt(targetReceipt.idPaymentReceipt, transaction);
 
     return {
@@ -1014,6 +1036,7 @@ async function listInstallmentReceipts(installmentId) {
       paidAt: item.paidAt,
       referenceCode: item.referenceCode || null,
       receiptType: item.receiptType,
+      paymentBreakdown: item.paymentBreakdown || null,
       paymentType: item.PaymentType
         ? {
           id: item.PaymentType.idPaymentType,
