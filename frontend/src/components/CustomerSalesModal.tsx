@@ -4,6 +4,7 @@ import { Button } from "./Button";
 import { getRequest } from "../services/request";
 import { getUserFacingApiErrorMessage } from "../utils/apiError";
 import { formatCurrency } from "../utils/currency";
+import { formatSaleItemDescription } from "../utils/saleItemDescription";
 
 type SaleListRow = {
   id: number;
@@ -447,11 +448,7 @@ function CustomerSalesModalComponent({
                     <tr key={item.id} className="bg-white">
                       <td className="px-4 py-3 align-top text-primary">
                         <p className="font-semibold">
-                          {item.productMode
-                            ? `${item.productMode} | ${normalizeText(item.details, normalizeText(item.description, "Sem descrição"))}`
-                            : item.details
-                              ? `${normalizeText(item.description, "Sem descrição")} | ${item.details}`
-                              : normalizeText(item.description, "Sem descrição")}
+                          {formatSaleItemDescription(item)}
                         </p>
                         {item.measurementsSummary ? (
                           <p className="mt-1 whitespace-pre-wrap text-xs font-normal text-neutral-700">

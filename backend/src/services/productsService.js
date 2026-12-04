@@ -153,6 +153,7 @@ function mapProductRow(product, measurementsBySaleId = new Map()) {
     customer: customer?.fullName || customer?.companyName || "Sem cliente",
     category: category?.desc || null,
     productType: resolvedProductType,
+    productMode,
     clothingType: clothingType?.desc || null,
     seamstress: employee?.shortName || null,
     status: status?.desc || null,
