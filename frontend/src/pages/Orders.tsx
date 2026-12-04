@@ -9,6 +9,7 @@ import SearchableSelect from "../components/SearchableSelect";
 import { getRequest, updateRequest } from "../services/request";
 import { getUserFacingApiErrorMessage } from "../utils/apiError";
 import { formatCurrency } from "../utils/currency";
+import { formatSaleItemDescription } from "../utils/saleItemDescription";
 import {
   formatLegacyShortDateInput,
 } from "../utils/legacyDate";
@@ -26,6 +27,7 @@ interface ProductOrderRow {
   customer: string;
   category: string | null;
   productType: string | null;
+  productMode?: string | null;
   clothingType: string | null;
   seamstress: string | null;
   status: string | null;
@@ -105,21 +107,6 @@ const formatProductionType = (item: ProductOrderRow) => {
   if (normalizedProductType === "reforma") return "REFORMA";
 
   return String(item.productType || "-").trim().toUpperCase() || "-";
-};
-
-const buildProductionDescription = (item: ProductOrderRow) => {
-  const details = [
-    `Qtd: ${item.qtyStock || 1}`,
-    `Tecido: ${item.fabric || "-"}`,
-    `Cor: ${item.color || "-"}`,
-    `Tamanho: ${item.size || "-"}`,
-    item.details ? `Detalhes: ${item.details}` : null,
-    item.measurementsSummary ? `Medidas: ${item.measurementsSummary}` : null,
-  ]
-    .filter(Boolean)
-    .join(" | ");
-
-  return [item.description, details].filter(Boolean).join(" | ");
 };
 
 const getProductionStatusBadgeClassName = (status?: string | null) => {
@@ -1221,9 +1208,9 @@ export default function Orders() {
                   <td className="px-4 py-3 text-[14px] uppercase text-neutral-700">
                     <div
                       className="max-w-[280px] truncate whitespace-nowrap"
-                      title={buildProductionDescription(order) || "-"}
+                      title={formatSaleItemDescription(order)}
                     >
-                      {buildProductionDescription(order) || "-"}
+                      {formatSaleItemDescription(order)}
                     </div>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-[14px] font-semibold uppercase text-neutral-700">
@@ -1295,7 +1282,7 @@ export default function Orders() {
                   Código: {order.id}
                 </p>
                 <p className="text-xs uppercase text-neutral-700">
-                  Descrição: {buildProductionDescription(order) || "-"}
+                  Descrição: {formatSaleItemDescription(order)}
                 </p>
                 <p className="text-sm font-semibold uppercase text-primary">
                   {formatCustomerName(order.customer)}

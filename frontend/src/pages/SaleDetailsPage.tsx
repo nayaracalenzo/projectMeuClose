@@ -1292,7 +1292,7 @@ export default function SaleDetailsPage() {
                         <div className="min-w-0 overflow-hidden flex flex-col gap-1">
                           <span
                             title={formatSaleItemDescription(item)}
-                            className={`block max-w-full wrap-break-word font-medium ${item.isCancelled ? "text-[#7a1717]" : "text-primary"}`}
+                            className={`block max-w-full wrap-break-word font-medium uppercase ${item.isCancelled ? "text-[#7a1717]" : "text-primary"}`}
                           >
                             {formatSaleItemDescription(item)}
                           </span>
@@ -1418,7 +1418,7 @@ export default function SaleDetailsPage() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="wrap-break-word font-semibold text-primary">
+                      <p className="wrap-break-word font-semibold uppercase text-primary">
                         {formatSaleItemDescription(item)}
                       </p>
                       <p className="mt-1 text-xs uppercase text-neutral-700">

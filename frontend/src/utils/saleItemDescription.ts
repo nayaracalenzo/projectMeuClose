@@ -1,15 +1,14 @@
 type SaleItemDescriptionFields = {
+  productMode?: string | null;
   description?: string | null;
-  measurementsSummary?: string | null;
   details?: string | null;
 };
 
 export function formatSaleItemDescription(item: SaleItemDescriptionFields) {
-  return [
-    item.description,
-    item.measurementsSummary ? `Medidas: ${item.measurementsSummary}` : null,
-    item.details ? `Detalhes: ${item.details}` : null,
-  ]
-    .filter(Boolean)
-    .join(" | ");
+  const description = item.description?.trim() || "Sem descrição";
+  if (item.productMode) {
+    return `${item.productMode} | ${item.details?.trim() || description}`;
+  }
+
+  return item.details ? `${description} | ${item.details}` : description;
 }
