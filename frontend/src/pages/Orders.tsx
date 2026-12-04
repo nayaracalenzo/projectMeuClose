@@ -2,9 +2,11 @@
 import { useNavigate } from "react-router-dom";
 import { Printer } from "lucide-react";
 import { Button } from "../components/Button";
+import CustomerModal from "../components/CustomerModal";
+import NoticeToast from "../components/NoticeToast";
 import DatePickerInput from "../components/DatePickerInput";
 import SearchableSelect from "../components/SearchableSelect";
-import { getRequest } from "../services/request";
+import { getRequest, updateRequest } from "../services/request";
 import { getUserFacingApiErrorMessage } from "../utils/apiError";
 import { formatCurrency } from "../utils/currency";
 import {
@@ -14,7 +16,7 @@ import {
   downloadWeeklyOrdersPdf,
   type PrintableOrder,
 } from "../utils/ordersWeeklyPdf";
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 
 interface ProductOrderRow {
@@ -27,6 +29,7 @@ interface ProductOrderRow {
   clothingType: string | null;
   seamstress: string | null;
   status: string | null;
+  canUpdateProductionStatus: boolean;
   finalValue: number;
   testDate: string | null;
   createdAt: string;
@@ -207,7 +210,16 @@ export default function Orders() {
   });
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [loadingItems, setLoading] = useState(true);
+  const [loadedScope, setLoadedScope] = useState("");
+  const [listRevision, setListRevision] = useState(0);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkStatusOpen, setBulkStatusOpen] = useState(false);
+  const [bulkStatusId, setBulkStatusId] = useState("");
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const bulkSubmitting = useRef(false);
+  const [bulkNotice, setBulkNotice] = useState<{ tone: "success" | "error"; message: string } | null>(null);
+  const closeBulkNotice = useCallback(() => setBulkNotice(null), []);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [error, setError] = useState("");
   const [didHydrateFilters, setDidHydrateFilters] = useState(false);
@@ -306,6 +318,12 @@ export default function Orders() {
     startDateFilter,
     statusFilter,
   ]);
+
+  const loading = loadingItems || loadedScope !== productionReturnTo;
+  const selectableIds = productionItems.filter((item) => item.canUpdateProductionStatus).map((item) => item.id);
+  const bulkStatusOptions = statusOptions.filter((status) => !/^cancelad[ao]$/i.test(status.desc.trim()));
+  const selectionDisabled = loading || bulkSaving;
+  const allItemsSelected = selectableIds.length > 0 && selectedIds.length === selectableIds.length;
 
   useEffect(() => {
     if (!didHydrateFilters) {
@@ -441,10 +459,13 @@ export default function Orders() {
   ]);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchItems = async () => {
       try {
         setLoading(true);
         setError("");
+        setSelectedIds([]);
+        setBulkStatusOpen(false);
 
         const params = new URLSearchParams({
           page: String(page),
@@ -500,20 +521,31 @@ export default function Orders() {
         const data = (await getRequest(
           `/products?${params.toString()}`,
         )) as ProductionResponse;
+        if (cancelled) return;
+        const nextTotalPages = Number(data.totalPages) || 1;
+        if (page > nextTotalPages) {
+          setPage(nextTotalPages);
+          return;
+        }
         setProductionItems(Array.isArray(data.items) ? data.items : []);
         setTotalItems(Number(data.total) || 0);
-        setTotalPages(Number(data.totalPages) || 1);
+        setTotalPages(nextTotalPages);
       } catch (err: unknown) {
+        if (cancelled) return;
         setError(getUserFacingApiErrorMessage(err));
         setProductionItems([]);
         setTotalItems(0);
         setTotalPages(1);
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoadedScope(productionReturnTo);
+          setLoading(false);
+        }
       }
     };
 
     void fetchItems();
+    return () => { cancelled = true; };
   }, [
     colorFilter,
     clothingTypeFilter,
@@ -521,15 +553,66 @@ export default function Orders() {
     employeeFilter,
     endDateFilter,
     fabricFilter,
+    listRevision,
     page,
     pageSize,
     productIdFilter,
+    productionReturnTo,
     productTypeFilter,
     sortBy,
     sizeFilter,
     startDateFilter,
     statusFilter,
   ]);
+
+  const toggleSelection = (id: number) => {
+    if (selectionDisabled || !selectableIds.includes(id)) return;
+    setSelectedIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  };
+
+  const submitBulkStatus = async () => {
+    if (bulkSubmitting.current || loading || selectedIds.length === 0 ||
+        !bulkStatusOptions.some((option) => String(option.id) === bulkStatusId)) return;
+
+    bulkSubmitting.current = true;
+    setBulkSaving(true);
+    setBulkNotice(null);
+    try {
+      const data = await updateRequest("/products/bulk-status", {
+        productIds: selectedIds,
+        statusId: Number(bulkStatusId),
+      }) as { updatedCount: number };
+      setBulkNotice({
+        tone: "success",
+        message: data.updatedCount === 0
+          ? "Os itens selecionados já estavam no status escolhido."
+          : data.updatedCount === 1 ? "Status de 1 item alterado." : `Status de ${data.updatedCount} itens alterados.`,
+      });
+      setSelectedIds([]);
+      setBulkStatusOpen(false);
+      setLoading(true);
+      setListRevision((revision) => revision + 1);
+    } catch (err: unknown) {
+      setBulkNotice({
+        tone: "error",
+        message: getUserFacingApiErrorMessage(err, "Não foi possível alterar o status dos itens."),
+      });
+    } finally {
+      bulkSubmitting.current = false;
+      setBulkSaving(false);
+    }
+  };
+
+  const renderItemCheckbox = (order: ProductOrderRow) => (
+    <input
+      type="checkbox"
+      aria-label={`Selecionar item ${order.id}`}
+      checked={selectedIds.includes(order.id)}
+      disabled={selectionDisabled || !order.canUpdateProductionStatus}
+      onChange={() => toggleSelection(order.id)}
+      className="size-5 shrink-0 accent-primary disabled:opacity-45"
+    />
+  );
 
   const handleDownloadWeeklyPdf = async () => {
     try {
@@ -1039,10 +1122,38 @@ export default function Orders() {
         </div>
       ) : null}
 
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <input
+          type="checkbox"
+          aria-label="Selecionar todos nesta página"
+          checked={allItemsSelected}
+          disabled={selectionDisabled || selectableIds.length === 0}
+          ref={(checkbox) => {
+            if (checkbox) checkbox.indeterminate = selectedIds.length > 0 && !allItemsSelected;
+          }}
+          onChange={(event) => setSelectedIds(event.currentTarget.checked ? selectableIds : [])}
+          className="size-5 shrink-0 accent-primary disabled:opacity-45"
+        />
+        {selectedIds.length > 0 && (
+          <span className="text-sm text-neutral-700" role="status">
+            {selectedIds.length === 1 ? "1 item selecionado" : `${selectedIds.length} itens selecionados`}
+          </span>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          disabled={selectionDisabled || selectedIds.length === 0 || bulkStatusOptions.length === 0}
+          onClick={() => { setBulkStatusId(""); setBulkNotice(null); setBulkStatusOpen(true); }}
+        >
+          Alterar status
+        </Button>
+      </div>
+
       <div className="hidden w-full overflow-x-auto md:block">
         <table className="mt-2 min-w-[1180px] w-full table-fixed border-separate border-spacing-y-2">
           <thead className="bg-[#dbd1d1] rounded-t-md">
             <tr className="text-left">
+              <th className="w-12"><span className="sr-only">Seleção</span></th>
               <th className="w-[8%] px-4 pt-2 font-editorial text-[1.2rem] text-primary">
                 Código
               </th>
@@ -1073,7 +1184,7 @@ export default function Orders() {
             {loading ? (
               <tr>
                 <td
-                  colSpan={8}
+                  colSpan={9}
                   className="bg-surface-lowest px-4 py-6 text-center text-sm text-neutral-700"
                 >
                   Carregando produção...
@@ -1082,7 +1193,7 @@ export default function Orders() {
             ) : productionItems.length === 0 ? (
               <tr>
                 <td
-                  colSpan={8}
+                  colSpan={9}
                   className="bg-surface-lowest px-4 py-6 text-center text-sm text-neutral-700"
                 >
                   Nenhum item em produção cadastrado
@@ -1101,6 +1212,9 @@ export default function Orders() {
                     )
                   }
                 >
+                  <td className="px-3 py-3 text-center" onClick={(event) => event.stopPropagation()}>
+                    {renderItemCheckbox(order)}
+                  </td>
                   <td className="whitespace-nowrap px-4 py-3 text-[14px] font-semibold text-primary">
                     {order.id}
                   </td>
@@ -1164,50 +1278,52 @@ export default function Orders() {
           </div>
         ) : (
           productionItems.map((order) => (
-            <button
-              key={order.id}
-              type="button"
-              className="w-full px-4 py-4 text-left"
-              onClick={() =>
-                navigate(
-                  `/pedido/${order.id}?returnTo=${encodeURIComponent(
-                    productionReturnTo,
-                  )}`,
-                )
-              }
-            >
-              <p className="text-xs uppercase text-neutral-700">
-                Código: {order.id}
-              </p>
-              <p className="text-xs uppercase text-neutral-700">
-                Descrição: {buildProductionDescription(order) || "-"}
-              </p>
-              <p className="text-sm font-semibold uppercase text-primary">
-                {formatCustomerName(order.customer)}
-              </p>
-              <p className="text-xs font-semibold uppercase text-neutral-700">
-                Tipo produção: {formatProductionType(order)}
-              </p>
-              <p className="text-xs text-neutral-700">
-                Data Prova: {formatDate(order.testDate)}
-              </p>
-              <p className="text-xs uppercase text-neutral-700">
-                Costureira: {order.seamstress || "-"}
-              </p>
-              <p className="text-xs text-neutral-700">
-                Status:{" "}
-                <span
-                  className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${getProductionStatusBadgeClassName(
-                    order.status,
-                  )}`}
-                >
-                  {order.status || "-"}
-                </span>
-              </p>
-              <p className="mt-1 text-sm font-semibold text-primary">
-                {formatCurrency(order.finalValue)}
-              </p>
-            </button>
+            <div key={order.id} className="flex items-start">
+              <div className="pb-4 pl-4 pt-4">{renderItemCheckbox(order)}</div>
+              <button
+                type="button"
+                className="min-w-0 flex-1 px-4 py-4 text-left"
+                onClick={() =>
+                  navigate(
+                    `/pedido/${order.id}?returnTo=${encodeURIComponent(
+                      productionReturnTo,
+                    )}`,
+                  )
+                }
+              >
+                <p className="text-xs uppercase text-neutral-700">
+                  Código: {order.id}
+                </p>
+                <p className="text-xs uppercase text-neutral-700">
+                  Descrição: {buildProductionDescription(order) || "-"}
+                </p>
+                <p className="text-sm font-semibold uppercase text-primary">
+                  {formatCustomerName(order.customer)}
+                </p>
+                <p className="text-xs font-semibold uppercase text-neutral-700">
+                  Tipo produção: {formatProductionType(order)}
+                </p>
+                <p className="text-xs text-neutral-700">
+                  Data Prova: {formatDate(order.testDate)}
+                </p>
+                <p className="text-xs uppercase text-neutral-700">
+                  Costureira: {order.seamstress || "-"}
+                </p>
+                <p className="text-xs text-neutral-700">
+                  Status:{" "}
+                  <span
+                    className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${getProductionStatusBadgeClassName(
+                      order.status,
+                    )}`}
+                  >
+                    {order.status || "-"}
+                  </span>
+                </p>
+                <p className="mt-1 text-sm font-semibold text-primary">
+                  {formatCurrency(order.finalValue)}
+                </p>
+              </button>
+            </div>
           ))
         )}
       </div>
@@ -1228,7 +1344,7 @@ export default function Orders() {
               id="production-page-select"
               value={String(page)}
               onChange={(e) => setPage(Number(e.target.value))}
-              disabled={loading || totalPages <= 1}
+              disabled={loading || bulkSaving || totalPages <= 1}
               className="h-9 rounded border border-outline-variant/50 bg-white px-3 text-sm text-primary disabled:opacity-60"
             >
               {Array.from({ length: totalPages }, (_, index) => {
@@ -1246,7 +1362,7 @@ export default function Orders() {
               variant="secondary"
               size="sm"
               onClick={() => setPage((current) => Math.max(1, current - 1))}
-              disabled={loading || page <= 1}
+              disabled={loading || bulkSaving || page <= 1}
             >
               Anterior
             </Button>
@@ -1256,13 +1372,42 @@ export default function Orders() {
               onClick={() =>
                 setPage((current) => Math.min(totalPages, current + 1))
               }
-              disabled={loading || page >= totalPages}
+              disabled={loading || bulkSaving || page >= totalPages}
             >
               Próxima
             </Button>
           </div>
         </div>
       </div>
+      <CustomerModal
+        open={bulkStatusOpen}
+        title="Alterar status"
+        subtitle={selectedIds.length === 1 ? "1 item selecionado" : `${selectedIds.length} itens selecionados`}
+        size="sm"
+        onClose={() => { if (!bulkSubmitting.current) setBulkStatusOpen(false); }}
+      >
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void submitBulkStatus(); }}>
+          <label className="block text-sm font-semibold text-primary" htmlFor="production-bulk-status">Novo status</label>
+          <select
+            id="production-bulk-status"
+            value={bulkStatusId}
+            onChange={(event) => setBulkStatusId(event.target.value)}
+            disabled={bulkSaving}
+            required
+            className="w-full rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-primary"
+          >
+            <option value="">Selecione um status</option>
+            {bulkStatusOptions.map((status) => <option key={status.id} value={status.id}>{status.desc}</option>)}
+          </select>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="secondary" disabled={bulkSaving} onClick={() => setBulkStatusOpen(false)}>Voltar</Button>
+            <Button type="submit" disabled={!bulkStatusId || loading} isLoading={bulkSaving}>Confirmar alteração</Button>
+          </div>
+        </form>
+      </CustomerModal>
+      {bulkNotice && (
+        <NoticeToast open title="Produção" tone={bulkNotice.tone} message={bulkNotice.message} onClose={closeBulkNotice} />
+      )}
     </div>
   );
 }

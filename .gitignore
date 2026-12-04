@@ -1,3 +1,4 @@
 /docs/*
 !/docs/receivable-exclusion.md
+!/docs/production-bulk-status.md
 AGENTS.md
