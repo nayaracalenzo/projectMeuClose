@@ -1153,7 +1153,7 @@ export default function Orders() {
               <th className="w-[24%] px-4 pt-2 font-editorial text-[1.2rem] text-primary">
                 Cliente
               </th>
-              <th className="w-[10%] px-4 pt-2 font-editorial text-[1.2rem] text-primary">
+              <th className="w-[10%] whitespace-nowrap px-4 pt-2 font-editorial text-[1.2rem] text-primary">
                 Data Prova
               </th>
               <th className="w-[9%] px-4 pt-2 font-editorial text-[1.2rem] text-primary">
