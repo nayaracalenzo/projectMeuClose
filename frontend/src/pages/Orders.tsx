@@ -210,6 +210,8 @@ export default function Orders() {
   const [pdfLoading, setPdfLoading] = useState(false);
   const [error, setError] = useState("");
   const [didHydrateFilters, setDidHydrateFilters] = useState(false);
+  const [showAdditionalFilters, setShowAdditionalFilters] = useState(false);
+  const activeAdditionalFilters = [productIdFilter.trim(), employeeFilter, fabricFilter, colorFilter, sizeFilter].filter(Boolean).length;
   const filteredProductTypeOptions = useMemo(
     () =>
       productTypeOptions.filter((option) => {
@@ -844,262 +846,278 @@ export default function Orders() {
         </Button>
       </div>
 
-      <div className="mb-4 grid w-full gap-4 rounded-xl bg-surface-lowest p-4 md:grid-cols-2 lg:grid-cols-4">
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-product-id-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Código
-          </label>
-          <input
-            id="orders-product-id-filter"
-            value={productIdFilter}
-            onChange={(event) => setProductIdFilter(event.target.value)}
-            placeholder="Id do produto"
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          />
-        </div>
+      <div className="mb-4 space-y-4 rounded-xl bg-surface-lowest p-4">
+        <div className="grid w-full gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="orders-clothing-type-filter"
+              className="text-sm font-medium text-primary"
+            >
+              Tipo de serviço
+            </label>
+            <select
+              id="orders-clothing-type-filter"
+              value={productTypeFilter}
+              onChange={(event) => setProductTypeFilter(event.target.value)}
+              className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+            >
+              <option value="">Todos</option>
+              {filteredProductTypeOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {String(option.desc || "")
+                    .trim()
+                    .toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-clothing-type-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Tipo de serviço
-          </label>
-          <select
-            id="orders-clothing-type-filter"
-            value={productTypeFilter}
-            onChange={(event) => setProductTypeFilter(event.target.value)}
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          >
-            <option value="">Todos</option>
-            {filteredProductTypeOptions.map((option) => (
-              <option key={option.id} value={option.id}>
-                {String(option.desc || "")
-                  .trim()
-                  .toUpperCase()}
-              </option>
-            ))}
-          </select>
-        </div>
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="orders-customer-filter"
+              className="text-sm font-medium text-primary"
+            >
+              Cliente
+            </label>
+            <input
+              id="orders-customer-filter"
+              value={customerFilter}
+              onChange={(event) => setCustomerFilter(event.target.value)}
+              placeholder="Nome do cliente"
+              className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+            />
+          </div>
 
-        <div className="flex flex-col gap-2 lg:col-span-2">
-          <label
-            htmlFor="orders-customer-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Cliente
-          </label>
-          <input
-            id="orders-customer-filter"
-            value={customerFilter}
-            onChange={(event) => setCustomerFilter(event.target.value)}
-            placeholder="Nome do cliente"
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          />
-        </div>
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="orders-start-date-filter"
+              className="text-sm font-medium text-primary"
+            >
+              Data de prova
+            </label>
+            <DatePickerInput
+              id="orders-start-date-filter"
+              value={startDateFilter}
+              onChange={setStartDateFilter}
+              format="short"
+              placeholder="dd/mm/aa"
+              className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+            />
+          </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-start-date-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Data da prova/produção
-          </label>
-          <DatePickerInput
-            id="orders-start-date-filter"
-            value={startDateFilter}
-            onChange={setStartDateFilter}
-            format="short"
-            placeholder="dd/mm/aa"
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          />
-        </div>
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="orders-end-date-filter"
+              className="text-sm font-medium text-primary"
+            >
+              Até
+            </label>
+            <DatePickerInput
+              id="orders-end-date-filter"
+              value={endDateFilter}
+              onChange={setEndDateFilter}
+              format="short"
+              placeholder="dd/mm/aa"
+              className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+            />
+          </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-end-date-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Até
-          </label>
-          <DatePickerInput
-            id="orders-end-date-filter"
-            value={endDateFilter}
-            onChange={setEndDateFilter}
-            format="short"
-            placeholder="dd/mm/aa"
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          />
-        </div>
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="orders-product-type-filter"
+              className="text-sm font-medium text-primary"
+            >
+              Tipo de roupa
+            </label>
+            <SearchableSelect
+              id="orders-product-type-filter"
+              value={clothingTypeFilter}
+              onChange={setClothingTypeFilter}
+              options={clothingTypeOptions.map((option) => ({
+                value: String(option.id),
+                label: String(option.desc || "").trim().toUpperCase(),
+              }))}
+              placeholder="Digite para filtrar"
+              className="relative"
+              inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+              dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
+              optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
+              promptMessage="Digite para filtrar os tipos de roupa."
+            />
+          </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-product-type-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Tipo de roupa
-          </label>
-          <SearchableSelect
-            id="orders-product-type-filter"
-            value={clothingTypeFilter}
-            onChange={setClothingTypeFilter}
-            options={clothingTypeOptions.map((option) => ({
-              value: String(option.id),
-              label: String(option.desc || "").trim().toUpperCase(),
-            }))}
-            placeholder="Digite para filtrar"
-            className="relative"
-            inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-            dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
-            optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
-            promptMessage="Digite para filtrar os tipos de roupa."
-          />
-        </div>
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="orders-status-filter"
+              className="text-sm font-medium text-primary"
+            >
+              Situação
+            </label>
+            <select
+              id="orders-status-filter"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value);
+                setPage(1);
+              }}
+              className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+            >
+              <option value="todos">Todos</option>
+              {statusOptions.map((status) => (
+                <option key={status.id} value={status.id}>
+                  {status.desc}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-employee-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Costureira
-          </label>
-          <select
-            id="orders-employee-filter"
-            value={employeeFilter}
-            onChange={(event) => setEmployeeFilter(event.target.value)}
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          >
-            <option value="">Todas</option>
-            {seamstressOptions.map((option) => (
-              <option key={option.idEmployee} value={option.idEmployee}>
-                {String(option.shortName || option.fullName || "")
-                  .trim()
-                  .toUpperCase()}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="orders-sort-filter"
+              className="text-sm font-medium text-primary"
+            >
+              Ordenação
+            </label>
+            <select
+              id="orders-sort-filter"
+              value={sortBy}
+              onChange={(event) => {
+                setSortBy(event.target.value);
+                setPage(1);
+              }}
+              className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+            >
+              <option value="createdAtDesc">Mais recentes</option>
+              <option value="testDateAsc">Data da prova: mais antiga</option>
+              <option value="testDateDesc">Data da prova: mais recente</option>
+            </select>
+          </div>
         </div>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          aria-expanded={showAdditionalFilters}
+          aria-controls="production-additional-filters"
+          onClick={() => setShowAdditionalFilters((current) => !current)}
+        >
+          {showAdditionalFilters ? "Ocultar filtros extras" : "Mais filtros"}
+          {activeAdditionalFilters > 0 && ` (${activeAdditionalFilters})`}
+        </Button>
+        <div id="production-additional-filters" hidden={!showAdditionalFilters}>
+          <div className="grid w-full gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <div className="flex flex-col gap-2">
+              <label
+                htmlFor="orders-product-id-filter"
+                className="text-sm font-medium text-primary"
+              >
+                Código
+              </label>
+              <input
+                id="orders-product-id-filter"
+                value={productIdFilter}
+                onChange={(event) => setProductIdFilter(event.target.value)}
+                placeholder="Id do produto"
+                className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+              />
+            </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-fabric-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Tecido
-          </label>
-          <SearchableSelect
-            id="orders-fabric-filter"
-            value={fabricFilter}
-            onChange={setFabricFilter}
-            options={fabricOptions.map((option) => ({
-              value: String(option.id),
-              label: String(option.desc || "").trim(),
-            }))}
-            placeholder="Digite para filtrar"
-            className="relative"
-            inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-            dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
-            optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
-            promptMessage="Digite para filtrar os tecidos."
-          />
-        </div>
+            <div className="flex flex-col gap-2">
+              <label
+                htmlFor="orders-employee-filter"
+                className="text-sm font-medium text-primary"
+              >
+                Costureira
+              </label>
+              <select
+                id="orders-employee-filter"
+                value={employeeFilter}
+                onChange={(event) => setEmployeeFilter(event.target.value)}
+                className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+              >
+                <option value="">Todas</option>
+                {seamstressOptions.map((option) => (
+                  <option key={option.idEmployee} value={option.idEmployee}>
+                    {String(option.shortName || option.fullName || "")
+                      .trim()
+                      .toUpperCase()}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-color-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Cor
-          </label>
-          <SearchableSelect
-            id="orders-color-filter"
-            value={colorFilter}
-            onChange={setColorFilter}
-            options={colorOptions.map((option) => ({
-              value: String(option.id),
-              label: String(option.desc || "").trim(),
-            }))}
-            placeholder="Digite para filtrar"
-            className="relative"
-            inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-            dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
-            optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
-            promptMessage="Digite para filtrar as cores."
-          />
-        </div>
+            <div className="flex flex-col gap-2">
+              <label
+                htmlFor="orders-fabric-filter"
+                className="text-sm font-medium text-primary"
+              >
+                Tecido
+              </label>
+              <SearchableSelect
+                id="orders-fabric-filter"
+                value={fabricFilter}
+                onChange={setFabricFilter}
+                options={fabricOptions.map((option) => ({
+                  value: String(option.id),
+                  label: String(option.desc || "").trim(),
+                }))}
+                placeholder="Digite para filtrar"
+                className="relative"
+                inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+                dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
+                optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
+                promptMessage="Digite para filtrar os tecidos."
+              />
+            </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-size-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Tam.
-          </label>
-          <SearchableSelect
-            id="orders-size-filter"
-            value={sizeFilter}
-            onChange={setSizeFilter}
-            options={sizeOptions.map((option) => ({
-              value: String(option.id),
-              label: String(option.desc || "").trim(),
-            }))}
-            placeholder="Digite para filtrar"
-            className="relative"
-            inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-            dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
-            optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
-            promptMessage="Digite para filtrar os tamanhos."
-          />
-        </div>
+            <div className="flex flex-col gap-2">
+              <label
+                htmlFor="orders-color-filter"
+                className="text-sm font-medium text-primary"
+              >
+                Cor
+              </label>
+              <SearchableSelect
+                id="orders-color-filter"
+                value={colorFilter}
+                onChange={setColorFilter}
+                options={colorOptions.map((option) => ({
+                  value: String(option.id),
+                  label: String(option.desc || "").trim(),
+                }))}
+                placeholder="Digite para filtrar"
+                className="relative"
+                inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+                dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
+                optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
+                promptMessage="Digite para filtrar as cores."
+              />
+            </div>
 
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-status-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Filtrar por situação
-          </label>
-          <select
-            id="orders-status-filter"
-            value={statusFilter}
-            onChange={(event) => {
-              setStatusFilter(event.target.value);
-              setPage(1);
-            }}
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          >
-            <option value="todos">Todos</option>
-            {statusOptions.map((status) => (
-              <option key={status.id} value={status.id}>
-                {status.desc}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor="orders-sort-filter"
-            className="text-sm font-medium text-primary"
-          >
-            Ordenação
-          </label>
-          <select
-            id="orders-sort-filter"
-            value={sortBy}
-            onChange={(event) => {
-              setSortBy(event.target.value);
-              setPage(1);
-            }}
-            className="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
-          >
-            <option value="createdAtDesc">Mais recentes</option>
-            <option value="testDateAsc">Data da prova: mais antiga</option>
-            <option value="testDateDesc">Data da prova: mais recente</option>
-          </select>
+            <div className="flex flex-col gap-2">
+              <label
+                htmlFor="orders-size-filter"
+                className="text-sm font-medium text-primary"
+              >
+                Tamanho
+              </label>
+              <SearchableSelect
+                id="orders-size-filter"
+                value={sizeFilter}
+                onChange={setSizeFilter}
+                options={sizeOptions.map((option) => ({
+                  value: String(option.id),
+                  label: String(option.desc || "").trim(),
+                }))}
+                placeholder="Digite para filtrar"
+                className="relative"
+                inputClassName="rounded-md border border-outline-variant/45 bg-white px-3 py-2 text-sm text-neutral-800 outline-none transition focus:border-primary"
+                dropdownClassName="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant/60 bg-white shadow-lg"
+                optionClassName="block w-full border-b border-outline-variant/30 px-3 py-2 text-left text-sm transition-colors last:border-0 hover:bg-surface-low"
+                promptMessage="Digite para filtrar os tamanhos."
+              />
+            </div>
+          </div>
         </div>
       </div>
 
