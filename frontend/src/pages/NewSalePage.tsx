@@ -674,6 +674,18 @@ export default function NewSalePage() {
   const [customMadeProducts, setCustomMadeProducts] = useState<
     CustomMadeProductDraft[]
   >([]);
+  const saleMeasurements = useMemo(() => {
+    const values = new Map<string, string>();
+
+    for (const product of customMadeProducts) {
+      for (const key of product.selectedMeasurements) {
+        const value = String(product.measurements[key] ?? "").trim();
+        if (value) values.set(key, value);
+      }
+    }
+
+    return Object.fromEntries(values);
+  }, [customMadeProducts]);
   const [accessoryProducts, setAccessoryProducts] = useState<
     GeneralCatalogProductDraft[]
   >([]);
@@ -2657,26 +2669,8 @@ export default function NewSalePage() {
     ];
   };
 
-  const buildCustomerMeasurementsPayload = () => {
-    const measurementsByKey = new Map<string, { key: string; value: string }>();
-
-    customMadeProducts.forEach((product) => {
-      product.selectedMeasurements.forEach((key) => {
-        const value = String(product.measurements[key] || "").trim();
-
-        if (!value || measurementsByKey.has(key)) {
-          return;
-        }
-
-        measurementsByKey.set(key, {
-          key,
-          value,
-        });
-      });
-    });
-
-    return Array.from(measurementsByKey.values());
-  };
+  const buildCustomerMeasurementsPayload = () =>
+    Object.entries(saleMeasurements).map(([key, value]) => ({ key, value }));
 
   const buildQuotePayload = () => {
     if (!selectedCustomer) {
@@ -3985,10 +3979,26 @@ export default function NewSalePage() {
           <div
             className={`max-h-[95vh] w-full overflow-y-auto rounded-xl bg-white p-3 shadow-lg sm:w-[92%] ${
               modalType === "Sob medida"
-                ? "max-w-368 lg:w-[92%] xl:w-[88%]"
+                ? "max-w-4xl"
                 : "max-w-6xl lg:w-[78%] xl:w-[65%]"
             }`}
           >
+            {modalType === "Sob medida" && (
+              <div className="sticky top-1 z-30 mb-5 bg-white pr-9">
+                <p className="text-sm font-semibold uppercase tracking-[0.08em] text-neutral-700">
+                  Dados da peça sob medida
+                </p>
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="absolute right-0 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded border border-outline-variant/60 bg-white text-xl leading-none text-primary hover:bg-surface-low"
+                  aria-label="Fechar modal"
+                  title="Fechar modal"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              </div>
+            )}
             {modalType === "Roupa pronta" ? (
               <ReadyMadeClothing
                 key={`ready-${modalSessionKey}`}
@@ -4001,6 +4011,7 @@ export default function NewSalePage() {
                 key={`custom-${modalSessionKey}`}
                 initialProducts={modalCustomMadeProducts}
                 customerMeasurements={selectedCustomerMeasurements}
+                saleMeasurements={editingItem ? undefined : saleMeasurements}
                 onSummaryChange={handleModalSummaryChange}
                 onProductsChange={handleModalCustomMadeProductsChange}
               />
@@ -4017,14 +4028,16 @@ export default function NewSalePage() {
             )}
 
             <div className="mt-3 flex flex-col justify-end gap-2 sm:flex-row">
-              <Button
-                type="button"
-                className="w-full sm:w-auto"
-                variant="secondary"
-                onClick={closeModal}
-              >
-                Cancelar
-              </Button>
+              {modalType !== "Sob medida" && (
+                <Button
+                  type="button"
+                  className="w-full sm:w-auto"
+                  variant="secondary"
+                  onClick={closeModal}
+                >
+                  Cancelar
+                </Button>
+              )}
               <Button
                 type="button"
                 className="w-full sm:w-auto"

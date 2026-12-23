@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
 type SearchableSelectOption = {
   value: string;
@@ -11,6 +11,7 @@ type SearchableSelectProps = {
   options: SearchableSelectOption[];
   onChange: (value: string) => void;
   onSearchChange?: (value: string) => void;
+  clearOnSelect?: boolean;
   placeholder?: string;
   className?: string;
   inputClassName?: string;
@@ -34,6 +35,7 @@ export default function SearchableSelect({
   options,
   onChange,
   onSearchChange,
+  clearOnSelect = false,
   placeholder = "Digite para buscar",
   className,
   inputClassName,
@@ -48,13 +50,11 @@ export default function SearchableSelect({
     () => options.find((option) => option.value === value) || null,
     [options, value],
   );
-  const [search, setSearch] = useState(selectedOption?.label || "");
+  const [draft, setDraft] = useState<{ value: string; text: string } | null>(null);
+  const selectedLabel = clearOnSelect ? "" : selectedOption?.label || "";
+  const search = draft?.value === value ? draft.text : selectedLabel;
   const [isOpen, setIsOpen] = useState(false);
   const [showAllOnOpen, setShowAllOnOpen] = useState(false);
-
-  useEffect(() => {
-    setSearch(selectedOption?.label || "");
-  }, [value]);
 
   const filteredOptions = useMemo(() => {
     if (showAllOnOpen) {
@@ -70,17 +70,25 @@ export default function SearchableSelect({
     return options.filter((option) =>
       normalizeText(option.label).includes(normalizedSearch),
     );
-  }, [options, search]);
+  }, [options, search, showAllOnOpen]);
 
   return (
-    <div className={className}>
+    <div
+      className={className}
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        setIsOpen(false);
+        setShowAllOnOpen(false);
+        setDraft(null);
+      }}
+    >
       <input
         id={inputId}
         type="text"
         value={search}
         onChange={(event) => {
           const nextValue = event.target.value;
-          setSearch(nextValue);
+          setDraft({ value, text: nextValue });
           setIsOpen(true);
           setShowAllOnOpen(false);
           onSearchChange?.(nextValue);
@@ -99,13 +107,6 @@ export default function SearchableSelect({
           setShowAllOnOpen(true);
           onSearchChange?.("");
         }}
-        onBlur={() => {
-          setTimeout(() => {
-            setIsOpen(false);
-            setShowAllOnOpen(false);
-            setSearch(selectedOption?.label || "");
-          }, 120);
-        }}
         placeholder={placeholder}
         autoComplete="off"
         className={`w-full ${inputClassName || ""}`.trim()}
@@ -121,7 +122,7 @@ export default function SearchableSelect({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
                   onChange(option.value);
-                  setSearch(option.label);
+                  setDraft(null);
                   setIsOpen(false);
                   setShowAllOnOpen(false);
                 }}

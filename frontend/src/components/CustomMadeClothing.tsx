@@ -70,6 +70,8 @@ const fallbackMeasurementOptions = [
   { value: "coice", label: "Coice" },
 ];
 
+const DEFAULT_MEASUREMENT_COUNT = 10;
+
 interface CustomMadeProduct {
   id: number;
   type: string;
@@ -120,6 +122,7 @@ export interface CustomMadeSummaryItem {
 interface CustomMadeClothingProps {
   initialProducts?: CustomMadeProductDraft[];
   customerMeasurements?: CustomMadeMeasurements;
+  saleMeasurements?: CustomMadeMeasurements;
   onSummaryChange?: (items: CustomMadeSummaryItem[]) => void;
   onProductsChange?: (items: CustomMadeProductDraft[]) => void;
 }
@@ -186,12 +189,26 @@ function buildCustomMadeDescription(product: {
 export default function CustomMadeClothing({
   initialProducts,
   customerMeasurements,
+  saleMeasurements,
   onSummaryChange,
   onProductsChange,
 }: CustomMadeClothingProps) {
   const [seamstresses, setSeamstresses] = useState<SeamstressOption[]>([]);
   const [measurementOptions, setMeasurementOptions] = useState<MeasurementOption[]>(
     buildFallbackMeasurementOptions(),
+  );
+  const [createdMeasurementOptions, setCreatedMeasurementOptions] = useState<
+    MeasurementOption[]
+  >([]);
+  const [selectedExtraKeys, setSelectedExtraKeys] = useState<Set<MeasurementField>>(
+    () =>
+      new Set(
+        initialProducts?.flatMap((product) =>
+          product.selectedMeasurements.filter((key) =>
+            String(product.measurements[key] ?? "").trim(),
+          ),
+        ),
+      ),
   );
   const [clothingTypes, setClothingTypes] = useState<string[]>([]);
   const [fabrics, setFabrics] = useState<string[]>([]);
@@ -210,16 +227,48 @@ export default function CustomMadeClothing({
   const [referenceImageErrors, setReferenceImageErrors] = useState<
     Record<number, string>
   >({});
-  const [sharedMeasurements, setSharedMeasurements] = useState<CustomMadeMeasurements>(() => {
-    const seededFromProducts =
+  const [savedMeasurements] = useState<CustomMadeMeasurements>(
+    () =>
       initialProducts?.find((product) => Object.keys(product.measurements || {}).length > 0)
-        ?.measurements || {};
+        ?.measurements || {},
+  );
+  const [editedMeasurements, setEditedMeasurements] =
+    useState<CustomMadeMeasurements>(emptyMeasurements);
+  const sharedMeasurements = useMemo(
+    () => ({ ...customerMeasurements, ...saleMeasurements, ...savedMeasurements, ...editedMeasurements }),
+    [customerMeasurements, saleMeasurements, savedMeasurements, editedMeasurements],
+  );
 
+  const { visibleMeasurements, selectableMeasurements, removableKeys } = useMemo(() => {
+    const defaults = measurementOptions.slice(0, DEFAULT_MEASUREMENT_COUNT);
+    const catalog = new Map(
+      [...measurementOptions, ...createdMeasurementOptions].map((option) => [
+        option.value,
+        option,
+      ]),
+    );
+    defaults.forEach(({ value }) => catalog.delete(value));
+
+    const extras = Array.from(catalog.values());
+    const visibleExtras = extras.filter(({ value }) => selectedExtraKeys.has(value));
     return {
-      ...(customerMeasurements || {}),
-      ...seededFromProducts,
+      visibleMeasurements: [...defaults, ...visibleExtras],
+      selectableMeasurements: extras.filter(({ value }) => !selectedExtraKeys.has(value)),
+      removableKeys: new Set(visibleExtras.map(({ value }) => value)),
     };
-  });
+  }, [measurementOptions, createdMeasurementOptions, selectedExtraKeys]);
+
+  const addExtraMeasurement = useCallback((field: MeasurementField) => {
+    setSelectedExtraKeys((prev) => new Set(prev).add(field));
+  }, []);
+
+  const removeExtraMeasurement = useCallback((field: MeasurementField) => {
+    setSelectedExtraKeys((prev) => {
+      const next = new Set(prev);
+      next.delete(field);
+      return next;
+    });
+  }, []);
   const buildEmptyProduct = (id: number): CustomMadeProduct => ({
     id,
     type: "",
@@ -343,11 +392,7 @@ export default function CustomMadeClothing({
         setClothingTypes(normalizeAdminOptions(clothingTypesData));
         setFabrics(normalizeAdminOptions(fabricsData));
         setColors(normalizeAdminOptions(colorsData));
-        setMeasurementOptions(
-          normalizeMeasurementOptions(measurementDefinitionsData).length
-            ? normalizeMeasurementOptions(measurementDefinitionsData)
-            : buildFallbackMeasurementOptions(),
-        );
+        setMeasurementOptions(normalizeMeasurementOptions(measurementDefinitionsData));
       } catch (error) {
         console.error("Erro ao buscar dados de referência da roupa sob medida", error);
       }
@@ -355,25 +400,6 @@ export default function CustomMadeClothing({
 
     fetchReferenceData();
   }, []);
-
-  useEffect(() => {
-    const seededFromProducts =
-      initialProducts?.find((product) => Object.keys(product.measurements || {}).length > 0)
-        ?.measurements || {};
-
-    if (
-      Object.keys(sharedMeasurements).length > 0 ||
-      (!Object.keys(customerMeasurements || {}).length &&
-        !Object.keys(seededFromProducts).length)
-    ) {
-      return;
-    }
-
-    setSharedMeasurements({
-      ...(customerMeasurements || {}),
-      ...seededFromProducts,
-    });
-  }, [customerMeasurements, initialProducts, sharedMeasurements]);
 
   const updateProduct = (
     productId: number,
@@ -388,7 +414,7 @@ export default function CustomMadeClothing({
   };
 
   const updateMeasurement = useCallback((field: MeasurementField, value: string) => {
-    setSharedMeasurements((prev) => ({
+    setEditedMeasurements((prev) => ({
       ...prev,
       [field]: value,
     }));
@@ -574,11 +600,8 @@ export default function CustomMadeClothing({
           const createdMeasurement = normalizeMeasurementOptions([created])[0];
 
           if (createdMeasurement) {
-            setMeasurementOptions((prev) => [...prev, createdMeasurement]);
-            setSharedMeasurements((prev) => ({
-              ...prev,
-              [createdMeasurement.value]: prev[createdMeasurement.value] || "",
-            }));
+            setCreatedMeasurementOptions((prev) => [...prev, createdMeasurement]);
+            addExtraMeasurement(createdMeasurement.value);
           }
         } else {
           syncQuickCreateOptions(quickCreateResource, normalizedValue);
@@ -626,6 +649,7 @@ export default function CustomMadeClothing({
       }
     },
     [
+      addExtraMeasurement,
       closeQuickCreateModal,
       quickCreateConfig,
       quickCreateProductId,
@@ -660,25 +684,22 @@ export default function CustomMadeClothing({
   useEffect(() => {
     if (!onProductsChange) return;
 
-    const allMeasurementKeys = measurementOptions.map((item) => item.value);
+    const visibleKeys = visibleMeasurements.map((item) => item.value);
+    const measurements = Object.fromEntries(
+      visibleKeys.map((key) => [key, sharedMeasurements[key] ?? ""]),
+    );
 
     onProductsChange(
       products.map((product) => ({
         ...product,
-        measurements: { ...sharedMeasurements },
-        selectedMeasurements: [...allMeasurementKeys],
+        measurements,
+        selectedMeasurements: visibleKeys,
       })),
     );
-  }, [measurementOptions, onProductsChange, products, sharedMeasurements]);
+  }, [onProductsChange, products, sharedMeasurements, visibleMeasurements]);
 
   return (
     <div className="bg-white">
-      <div className="mb-1 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm font-semibold uppercase tracking-[0.08em] text-neutral-700">
-          Dados da peça sob medida
-        </p>
-      </div>
-
       <div className="flex flex-col">
         {products.map((product, index) => (
           <div
@@ -773,13 +794,17 @@ export default function CustomMadeClothing({
               contextKey={product.id}
               fieldClassName={fieldClassName}
               measurements={sharedMeasurements}
-              measurementOptions={measurementOptions}
+              measurementOptions={visibleMeasurements}
+              extraMeasurements={{
+                availableOptions: selectableMeasurements,
+                removableKeys,
+                onAdd: addExtraMeasurement,
+                onRemove: removeExtraMeasurement,
+              }}
               onCreateMeasurementRequest={() =>
                 openQuickCreateModal("measurement-definitions", product.id)
               }
-              onUpdateMeasurement={(field, value) =>
-                updateMeasurement(field as MeasurementField, value)
-              }
+              onUpdateMeasurement={updateMeasurement}
             />
 
             <div className="mt-4 rounded border border-outline-variant/60 bg-white p-3">
@@ -1014,7 +1039,9 @@ export default function CustomMadeClothing({
                 value={quickCreateValue}
                 onChange={(event) => setQuickCreateValue(event.target.value)}
                 placeholder={`Digite o ${quickCreateConfig[quickCreateResource].label}`}
-                className={`${fieldClassName} uppercase`}
+                className={`${fieldClassName} ${
+                  quickCreateResource === "measurement-definitions" ? "" : "uppercase"
+                }`.trim()}
                 autoFocus
                 required
               />
